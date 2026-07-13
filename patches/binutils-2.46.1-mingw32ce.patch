@@ -1,0 +1,300 @@
+diff --git a/bfd/coff-arm.c b/bfd/coff-arm.c
+index a90a5f45..7799816c 100644
+--- a/bfd/coff-arm.c
++++ b/bfd/coff-arm.c
+@@ -1307,6 +1307,8 @@ coff_arm_relocate_section (bfd *output_bfd,
+ 	  else
+ 	    {
+ 	      sec = sections[symndx];
++	      if (sec->kept_section != NULL)
++		      sec = sec->kept_section;
+ 	      val = (sec->output_section->vma
+ 		     + sec->output_offset
+ 		     + sym->n_value
+@@ -1571,6 +1573,42 @@ coff_arm_relocate_section (bfd *output_bfd,
+ 		     + sec->output_offset);
+ 	      }
+ 
++	  else if (h->root.type == bfd_link_hash_undefweak)
++	    {
++	      if (h->symbol_class == C_NT_WEAK && h->numaux == 1)
++		{
++		  asection *sec;
++		  /* See _Microsoft Portable Executable and Common Object
++		     File Format Specification_, section 5.5.3.
++		     Note that weak symbols without aux records are a GNU
++		     extension.
++		     FIXME: All weak externals are treated as having
++		     characteristic IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY (1).
++		     These behave as per SVR4 ABI:  A library member
++		     will resolve a weak external only if a normal
++		     external causes the library member to be linked.
++		     See also linker.c: generic_link_check_archive_element. */
++		  struct coff_link_hash_entry *h2 =
++		    h->auxbfd->tdata.coff_obj_data->sym_hashes[
++		    h->aux->x_sym.x_tagndx.u32];
++
++		  if (!h2 || h2->root.type == bfd_link_hash_undefined)
++		    {
++		      sec = bfd_abs_section_ptr;
++		      val = 0;
++		    }
++		  else
++		    {
++		      sec = h2->root.u.def.section;
++		      val = h2->root.u.def.value
++			+ sec->output_section->vma + sec->output_offset;
++		    }
++		}
++	      else
++		/* This is a GNU extension.  */
++		val = 0;
++	    }
++
+ 	  else if (! bfd_link_relocatable (info))
+ 	    (*info->callbacks->undefined_symbol)
+ 	      (info, h->root.root.string, input_bfd, input_section,
+@@ -2515,6 +2553,7 @@ coff_arm_link_output_has_begun (bfd * sub, struct coff_final_link_info * info)
+ 	  || sub == coff_arm_hash_table (info->info)->bfd_of_glue_owner);
+ }
+ 
++#if 0
+ static bool
+ coff_arm_final_link_postscript (bfd * abfd ATTRIBUTE_UNUSED,
+ 				struct coff_final_link_info * pfinfo)
+@@ -2535,6 +2574,7 @@ coff_arm_final_link_postscript (bfd * abfd ATTRIBUTE_UNUSED,
+ 
+   return bfd_arm_update_notes (abfd, ARM_NOTE_SECTION);
+ }
++#endif
+ 
+ #ifndef bfd_pe_print_pdata
+ #define bfd_pe_print_pdata	NULL
+diff --git a/bfd/cofflink.c b/bfd/cofflink.c
+index 02b68814..de1cc67f 100644
+--- a/bfd/cofflink.c
++++ b/bfd/cofflink.c
+@@ -882,7 +882,7 @@ _bfd_coff_final_link (bfd *abfd,
+ 	      && bfd_family_coff (p->u.indirect.section->owner))
+ 	    {
+ 	      sub = p->u.indirect.section->owner;
+-	      if (! bfd_coff_link_output_has_begun (sub, & flaginfo))
++	      if (! sub->output_has_begun)
+ 		{
+ 		  if (! _bfd_coff_link_input_bfd (&flaginfo, sub))
+ 		    goto error_return;
+diff --git a/bfd/libpei.h b/bfd/libpei.h
+index d99b4325..29abfd12 100644
+--- a/bfd/libpei.h
++++ b/bfd/libpei.h
+@@ -443,9 +443,10 @@
+ #define coff_swap_aouthdr_out _bfd_XXi_swap_aouthdr_out
+ #define coff_swap_scnhdr_out  _bfd_XXi_swap_scnhdr_out
+ 
+-#ifndef coff_final_link_postscript
+-#define coff_final_link_postscript _bfd_XXi_final_link_postscript
++#ifdef coff_final_link_postscript
++#undef coff_final_link_postscript
+ #endif
++#define coff_final_link_postscript _bfd_XXi_final_link_postscript
+ 
+ void _bfd_XXi_swap_sym_in (bfd *, void *, void *) ATTRIBUTE_HIDDEN;
+ unsigned _bfd_XXi_swap_sym_out (bfd *, void *, void *) ATTRIBUTE_HIDDEN;
+diff --git a/bfd/peXXigen.c b/bfd/peXXigen.c
+index 2ab0dd50..67d55b73 100644
+--- a/bfd/peXXigen.c
++++ b/bfd/peXXigen.c
+@@ -4455,6 +4455,9 @@ _bfd_XXi_final_link_postscript (bfd * abfd, struct coff_final_link_info *pfinfo)
+ 
+       h1 = coff_link_hash_lookup (coff_hash_table (info),
+ 				  ".idata$4", false, false, true);
++      if (!h1)
++	h1 = coff_link_hash_lookup (coff_hash_table (info),
++				    "__idata_4", false, false, true);
+       if (h1 != NULL
+ 	  && (h1->root.type == bfd_link_hash_defined
+ 	   || h1->root.type == bfd_link_hash_defweak)
+@@ -4738,7 +4741,6 @@ _bfd_XXi_final_link_postscript (bfd * abfd, struct coff_final_link_info *pfinfo)
+ #endif
+ 
+   rsrc_process_section (abfd, pfinfo);
+-
+   /* If we couldn't find idata$2, we either have an excessively
+      trivial program or are in DEEP trouble; we have to assume trivial
+      program....  */
+diff --git a/bfd/pei-arm-wince.c b/bfd/pei-arm-wince.c
+index 4aaf19c5..649069ac 100644
+--- a/bfd/pei-arm-wince.c
++++ b/bfd/pei-arm-wince.c
+@@ -30,4 +30,7 @@
+ 
+ #define WINCE
+ 
++#undef bfd_pe_print_pdata
++#define	bfd_pe_print_pdata   _bfd_pe_print_ce_compressed_pdata
++
+ #include "pei-arm.c"
+diff --git a/binutils/testsuite/binutils-all/windres/windres.exp b/binutils/testsuite/binutils-all/windres/windres.exp
+index af74b250..d31c4d78 100644
+--- a/binutils/testsuite/binutils-all/windres/windres.exp
++++ b/binutils/testsuite/binutils-all/windres/windres.exp
+@@ -19,7 +19,7 @@
+ 
+ # Written by DJ Delorie <dj@redhat.com>
+ 
+-if {![istarget "i*86-*-*"] && ![istarget "x86_64-*-mingw*"] && ![istarget "x86_64-*-cygwin"] } {
++if {![istarget "i*86-*-*"] && ![istarget "*-*-mingw*"] && ![istarget "x86_64-*-cygwin"] } {
+     verbose "Not a Cygwin/Mingw target" 1
+     return
+ }
+diff --git a/gas/config/tc-arm.c b/gas/config/tc-arm.c
+index 9a4bf4b5..998c84a2 100644
+--- a/gas/config/tc-arm.c
++++ b/gas/config/tc-arm.c
+@@ -3896,6 +3896,8 @@ s_arm_elf_cons (int nbytes)
+   demand_empty_rest_of_line ();
+ }
+ 
++#endif
++
+ /* Emit an expression containing a 32-bit thumb instruction.
+    Implementation based on put_thumb32_insn.  */
+ 
+@@ -4020,6 +4022,8 @@ s_arm_elf_inst (int nbytes)
+   demand_empty_rest_of_line ();
+ }
+ 
++#ifdef OBJ_ELF
++
+ /* Parse a .rel31 directive.  */
+ 
+ static void
+@@ -5144,6 +5148,8 @@ const pseudo_typeS md_pseudo_table[] =
+ #else
+   { "word",	   cons, 4},
+ 
++  { "inst",             s_arm_elf_inst, 0 },
++
+   /* These are used for dwarf.  */
+   {"2byte", cons, 2},
+   {"4byte", cons, 4},
+diff --git a/gas/config/te-wince-pe.h b/gas/config/te-wince-pe.h
+index 9dfe65fb..daf0c87a 100644
+--- a/gas/config/te-wince-pe.h
++++ b/gas/config/te-wince-pe.h
+@@ -17,5 +17,8 @@
+    Software Foundation, 51 Franklin Street - Fifth Floor, Boston, MA
+    02110-1301, USA.  */
+ 
++#define CPU_DEFAULT ARM_ARCH_V4
++#define FPU_DEFAULT FPU_ARCH_SOFTVFP
++
+ #define TE_WINCE
+ #include "te-pe.h"
+diff --git a/ld/emultempl/pe.em b/ld/emultempl/pe.em
+index 07ef2ca5..6ed25a44 100644
+--- a/ld/emultempl/pe.em
++++ b/ld/emultempl/pe.em
+@@ -120,7 +120,7 @@ fragment <<EOF
+ #define DLL_SUPPORT
+ #endif
+ 
+-#if defined(TARGET_IS_i386pe)
++#if defined(TARGET_IS_i386pe) || defined(TARGET_IS_arm_wince_pe)
+ #define DEFAULT_PSEUDO_RELOC_VERSION 2
+ #else
+ #define DEFAULT_PSEUDO_RELOC_VERSION 1
+diff --git a/ld/ldmain.c b/ld/ldmain.c
+index a2711d23..310a27d4 100644
+--- a/ld/ldmain.c
++++ b/ld/ldmain.c
+@@ -744,6 +744,18 @@ main (int argc, char **argv)
+   config.magic_demand_paged = true;
+   config.text_read_only = true;
+   config.print_map_discarded = true;
++
++  /* Make .text sections writable, because we need it for runtime
++     pseudo relocations; the pseudo relocator attempts to use
++     VirtualProtect() to make this flag temporary, but unfortunately
++     that fails on WinCE with ERROR_INVALID_PARAMETER.  Note that we
++     should better move this kludge to pe_create_import_fixup() and
++     only enable it on demand (if there really are pseudo
++     relocations), and there is already code which resets this flag;
++     but it doesn't work, because it's too late - ldlang_open_output()
++     has already been called */
++  config.text_read_only = false;
++
+   link_info.disable_target_specific_optimizations = -1;
+ 
+   command_line.warn_mismatch = true;
+diff --git a/ld/pe-dll.c b/ld/pe-dll.c
+index f43bd148..fd380d92 100644
+--- a/ld/pe-dll.c
++++ b/ld/pe-dll.c
+@@ -451,11 +451,14 @@ static const autofilter_entry_type autofilter_objlist[] =
+   { STRING_COMMA_LEN ("crt0.o") },
+   { STRING_COMMA_LEN ("crt1.o") },
+   { STRING_COMMA_LEN ("crt2.o") },
++  { STRING_COMMA_LEN ("crt3.o") },
+   { STRING_COMMA_LEN ("dllcrt1.o") },
+   { STRING_COMMA_LEN ("dllcrt2.o") },
++  { STRING_COMMA_LEN ("dllcrt3.o") },
+   { STRING_COMMA_LEN ("gcrt0.o") },
+   { STRING_COMMA_LEN ("gcrt1.o") },
+   { STRING_COMMA_LEN ("gcrt2.o") },
++  { STRING_COMMA_LEN ("gcrt3.o") },
+   { STRING_COMMA_LEN ("crtbegin.o") },
+   { STRING_COMMA_LEN ("crtend.o") },
+   { NULL, 0 }
+@@ -3537,6 +3540,7 @@ pe_implied_import_dll (const char *filename)
+       bfd_vma secptr1 = secptr + 40 * i;
+       bfd_vma vsize = pe_get32 (dll, secptr1 + 8, &fail);
+       bfd_vma vaddr = pe_get32 (dll, secptr1 + 12, &fail);
++      bfd_vma rdptr = pe_get32 (dll, secptr1 + 20, &fail);
+       bfd_vma flags = pe_get32 (dll, secptr1 + 36, &fail);
+       char sec_name[9];
+ 
+@@ -3576,8 +3580,23 @@ pe_implied_import_dll (const char *filename)
+ 		    __func__, sec_name, (unsigned long) vaddr,
+ 		    (unsigned long) (vaddr + vsize), (unsigned long) flags);
+ 	}
++      else if (strcmp (sec_name,".edata") == 0)
++        {
++	  export_size = vsize;
++	  export_rva = vaddr;
++  	  expptr = rdptr;
++
++  	  if (pe_dll_extra_pe_debug)
++	    printf ("%s %s: 0x%08lx-0x%08lx (0x%08lx) fileptr 0x%08lx\n",
++	      __func__, sec_name, (unsigned long) vaddr,
++	      (unsigned long) (vaddr + vsize), (unsigned long) flags,
++	      (unsigned long) expptr);
++	}
+     }
+ 
++   if (export_size < 40)        /* Matches the offset+size of ordinals */
++     return false;
++
+   expdata = xmalloc (export_size);
+   if (bfd_seek (dll, expptr, SEEK_SET) != 0
+       || bfd_read (expdata, export_size, dll) != export_size)
+diff --git a/ld/scripttempl/pe.sc b/ld/scripttempl/pe.sc
+index f8d7c8ef..1b6b7683 100644
+--- a/ld/scripttempl/pe.sc
++++ b/ld/scripttempl/pe.sc
+@@ -107,6 +107,7 @@ SECTIONS
+   ${RELOCATING+. = ALIGN(__section_alignment__);}
+   .text ${RELOCATING+ __image_base__ + ( __section_alignment__ < ${TARGET_PAGE_SIZE} ? . : __section_alignment__ )} :
+   {
++    ${RELOCATING+__text_start__ = .;}
+     ${RELOCATING+KEEP (*(SORT_NONE(.init)))}
+     *(.text)
+     ${R_TEXT}
+@@ -120,6 +121,7 @@ SECTIONS
+     ${RELOCATING+PROVIDE (etext = .);}
+     ${RELOCATING+PROVIDE (_etext = .);}
+     ${RELOCATING+ KEEP (*(.gcc_except_table))}
++    ${RELOCATING+__text_end__ = .;}
+   }
+ 
+   /* The Cygwin32 library uses a section to avoid copying certain data

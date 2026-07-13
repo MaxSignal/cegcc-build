@@ -1,6 +1,13 @@
 Change log of cegcc-mk
 ======================
 
+2026-07-13
+- upgrade binutils to 2.46.1, gcc to 12.5.0
+- binutils and gcc are now downloaded as release tarballs and patched
+  from patches/; they are no longer git submodules
+- the gdbserver-on-WinCE patches were dropped (binutils release
+  tarballs do not contain gdb)
+
 2011-10-12
 - upgrade gcc to 4.5.3
 

@@ -16,6 +16,15 @@ export BUILD_DIR=`pwd`
 
 ac_default_prefix="/opt/cegcc"
 
+# Upstream sources.  binutils and GCC are no longer git submodules;
+# they are downloaded as release tarballs and patched with the
+# mingw32ce patches from the patches/ directory.
+BINUTILS_VERSION=2.46.1
+GCC_VERSION=12.5.0
+BINUTILS_SHA256=e127a709cba24c76de8936cb7083dd768f28cd37eb010492e2f19b71eb1294e4
+GCC_SHA256=71cd373d0f04615e66c5b5b14d49c1a4c1a08efa7b30625cd240b11bab4062b3
+GNU_MIRROR="${GNU_MIRROR:-https://ftpmirror.gnu.org/gnu}"
+
 # The list of components, in build order.  There's a build_FOO
 # function for each of these components
 COMPONENTS=( binutils bootstrap_gcc mingw w32api gcc )
@@ -188,6 +197,66 @@ if [ -d ${BUILD_DIR}/.git ]; then
 	exit 1
 fi
 
+# fetch_file FILENAME URL
+# Downloads URL into ${BUILD_DIR}/dl/FILENAME unless it is already there.
+function fetch_file()
+{
+    local filename="$1"
+    local url="$2"
+
+    mkdir -p "${BUILD_DIR}/dl"
+    if [ ! -f "${BUILD_DIR}/dl/${filename}" ]; then
+	echo "Downloading ${filename}"
+	if type curl >/dev/null 2>&1; then
+	    curl -f -L -o "${BUILD_DIR}/dl/${filename}.tmp" "${url}"
+	else
+	    wget -O "${BUILD_DIR}/dl/${filename}.tmp" "${url}"
+	fi
+	mv "${BUILD_DIR}/dl/${filename}.tmp" "${BUILD_DIR}/dl/${filename}"
+    fi
+}
+
+# prepare_source NAME TARBALL URL SHA256 PATCH
+# Downloads, verifies, extracts and patches an upstream source tree
+# below ${BUILD_DIR}/src/NAME.  Does nothing if the tree is already
+# prepared.
+function prepare_source()
+{
+    local name="$1"
+    local tarball="$2"
+    local url="$3"
+    local sha256="$4"
+    local patchfile="$5"
+    local srcdir="${BUILD_DIR}/src/${name}"
+
+    if [ -f "${srcdir}/.cegcc-patched" ]; then
+	return
+    fi
+
+    fetch_file "${tarball}" "${url}"
+    echo "${sha256}  ${BUILD_DIR}/dl/${tarball}" | sha256sum -c -
+
+    rm -rf "${srcdir}" "${srcdir}.tmp"
+    mkdir -p "${srcdir}.tmp"
+    tar -C "${srcdir}.tmp" --strip-components=1 -xf "${BUILD_DIR}/dl/${tarball}"
+    ( cd "${srcdir}.tmp" && patch -p1 ) < "${patchfile}"
+    touch "${srcdir}.tmp/.cegcc-patched"
+    mv "${srcdir}.tmp" "${srcdir}"
+}
+
+function prepare_sources()
+{
+    prepare_source binutils "binutils-${BINUTILS_VERSION}.tar.xz" \
+	"${GNU_MIRROR}/binutils/binutils-${BINUTILS_VERSION}.tar.xz" \
+	"${BINUTILS_SHA256}" \
+	"${BASE_DIRECTORY}/patches/binutils-${BINUTILS_VERSION}-mingw32ce.patch"
+
+    prepare_source gcc "gcc-${GCC_VERSION}.tar.xz" \
+	"${GNU_MIRROR}/gcc/gcc-${GCC_VERSION}/gcc-${GCC_VERSION}.tar.xz" \
+	"${GCC_SHA256}" \
+	"${BASE_DIRECTORY}/patches/gcc-${GCC_VERSION}-mingw32ce.patch"
+}
+
 # configure_module MODULE SUBDIR [configure-arguments ...]
 function configure_module()
 {
@@ -195,7 +264,14 @@ function configure_module()
     local subdir="$2"
     shift 2
 
-    src="${BASE_DIRECTORY}/${module}"
+    # Downloaded/patched sources (binutils, gcc) live below
+    # ${BUILD_DIR}/src; everything else (mingw, w32api) still comes
+    # from the git submodules next to this script.
+    if [ -d "${BUILD_DIR}/src/${module}" ]; then
+	src="${BUILD_DIR}/src/${module}"
+    else
+	src="${BASE_DIRECTORY}/${module}"
+    fi
 
     mkdir -p $subdir
     cd $subdir
@@ -234,7 +310,7 @@ build_binutils()
     echo ""
     echo ""
     configure_host_module binutils binutils \
-	--disable-unit-tests \
+	--disable-gprofng	\
 	--disable-nls		\
 	--disable-werror
 
@@ -335,6 +411,10 @@ build_gcc()
         --without-newlib               \
         --enable-checking              \
         --with-headers                 \
+        --disable-libssp               \
+        --disable-libatomic            \
+        --disable-libquadmath          \
+        --disable-libgomp              \
         --disable-__cxa_atexit
 # we build libstdc++ as dll, so we don't need this.    
 #  --enable-fully-dynamic-string  \
@@ -468,7 +548,10 @@ else
     export TARGET="arm-mingw32ce"
 fi
 
-export BUILD=`sh ${BASE_DIRECTORY}/gcc/config.guess`
+# binutils and gcc sources are downloaded and patched on demand.
+prepare_sources
+
+export BUILD=`sh ${BUILD_DIR}/src/gcc/config.guess`
 
 if [ "x${host}" != "x" ]; then
     export HOST="${host}"

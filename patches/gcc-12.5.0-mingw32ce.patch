@@ -1,0 +1,4136 @@
+--- a/gcc/cgraph.h
++++ b/gcc/cgraph.h
+@@ -2673,7 +2673,7 @@
+ {
+   symtab_node *source = this;
+ 
+-  if (cgraph_node *cn = dyn_cast <cgraph_node *> (target))
++  if (cgraph_node *cn = dyn_cast <cgraph_node *> (source))
+     {
+       if (cn->inlined_to)
+ 	source = cn->inlined_to;
+--- a/gcc/config.gcc
++++ b/gcc/config.gcc
+@@ -2249,6 +2249,24 @@
+ 	tmake_file="${tmake_file} i386/t-x86_64-elf"
+ 	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h fuchsia.h"
+ 	;;
++arm-*-mingw32*)
++	tm_file="arm/semi.h arm/aout.h ${tm_file} arm/coff.h dbxcoff.h arm/pe.h arm/wince-pe.h arm/mingw32.h arm/mingw-stdint.h"
++	xm_file="i386/xm-mingw32.h"
++	tmake_file="${tmake_file} i386/t-cygming arm/t-arm arm/t-wince-pe arm/t-cygming arm/t-mingw32"
++ 	target_gtfiles="${target_gtfiles} \$(srcdir)/config/arm/pe.cc"
++ 	extra_options="${extra_options} arm/pe.opt arm/cygming.opt"
++ 	extra_objs="${extra_objs} pe.o pe-stubs.o"
++	c_target_objs="${c_target_objs} msformat-c.o"
++	cxx_target_objs="${cxx_target_objs} pe-cxx.o msformat-c.o"
++	default_use_cxa_atexit=yes
++ 	case ${enable_threads} in
++ 	  "" | yes | win32)
++ 	  thread_file='win32'
++	  tmake_file="${tmake_file} i386/t-gthr-win32"
++ 	  ;;
++ 	esac
++	tmake_file="${tmake_file} arm/t-arm-softfp soft-fp/t-softfp"
++	;;
+ ia64*-*-elf*)
+ 	tm_file="${tm_file} dbxelf.h elfos.h newlib-stdint.h ia64/sysv4.h ia64/elf.h"
+ 	tmake_file="ia64/t-ia64"
+--- a/gcc/config/arm/arm-protos.h
++++ b/gcc/config/arm/arm-protos.h
+@@ -24,6 +24,13 @@
+ 
+ #include "sbitmap.h"
+ 
++extern void arm_pe_maybe_record_exported_symbol (tree, const char *, int);
++
++extern void arm_pe_start_function (FILE *, const char *, tree);
++extern void arm_pe_end_function (FILE *, const char *, tree);
++
++extern void arm_pe_file_end (void);
++
+ extern enum unwind_info_type arm_except_unwind_info (struct gcc_options *);
+ extern int use_return_insn (int, rtx);
+ extern bool use_simple_return_p (void);
+@@ -48,6 +55,9 @@
+ extern unsigned int arm_dbx_register_number (unsigned int);
+ extern void arm_output_fn_unwind (FILE *, bool);
+ 
++extern int arm_major_arch (void);
++extern bool arm_thumb_arch_p (void);
++
+ extern rtx arm_expand_builtin (tree exp, rtx target, rtx subtarget
+ 			       ATTRIBUTE_UNUSED, machine_mode mode
+ 			       ATTRIBUTE_UNUSED, int ignore ATTRIBUTE_UNUSED);
+@@ -243,6 +253,8 @@
+ #ifdef TREE_CODE
+ extern void arm_pe_unique_section (tree, int);
+ extern void arm_pe_encode_section_info (tree, rtx, int);
++extern bool arm_pe_binds_local_p (const_tree exp);
++extern unsigned int arm_pe_section_type_flags (tree, const char *, int);
+ extern int arm_dllexport_p (tree);
+ extern int arm_dllimport_p (tree);
+ extern void arm_mark_dllexport (tree);
+@@ -250,6 +262,8 @@
+ extern bool arm_change_mode_p (tree);
+ #endif
+ 
++extern void arm_pe_record_external_function (tree, const char *);
++
+ extern tree arm_valid_target_attribute_tree (tree, struct gcc_options *,
+ 					     struct gcc_options *);
+ extern void arm_configure_build_target (struct arm_build_target *,
+--- a/gcc/config/arm/arm.cc
++++ b/gcc/config/arm/arm.cc
+@@ -208,9 +208,9 @@
+ #endif
+ #ifndef ARM_PE
+ static void arm_encode_section_info (tree, rtx, int);
+-#endif
+ 
+ static void arm_file_end (void);
++#endif
+ static void arm_file_start (void);
+ static void arm_insert_attributes (tree, tree *);
+ 
+@@ -266,6 +266,9 @@
+ static bool arm_output_addr_const_extra (FILE *, rtx);
+ static bool arm_allocate_stack_slots_for_args (void);
+ static bool arm_warn_func_return (tree);
++#ifdef ARM_WINCE
++static bool arm_ms_bitfield_layout_p (const_tree record_type);
++#endif
+ static tree arm_promoted_type (const_tree t);
+ static bool arm_scalar_mode_supported_p (scalar_mode);
+ static bool arm_frame_pointer_required (void);
+@@ -402,13 +405,28 @@
+ #undef TARGET_ASM_FILE_START
+ #define TARGET_ASM_FILE_START arm_file_start
+ #undef TARGET_ASM_FILE_END
++#ifdef ARM_PE
++#define TARGET_ASM_FILE_END arm_pe_file_end
++#else
+ #define TARGET_ASM_FILE_END arm_file_end
++#endif
+ 
+ #undef  TARGET_ASM_ALIGNED_SI_OP
+ #define TARGET_ASM_ALIGNED_SI_OP NULL
+ #undef  TARGET_ASM_INTEGER
+ #define TARGET_ASM_INTEGER arm_assemble_integer
+ 
++#ifdef ARM_PE
++#undef  TARGET_ASM_UNALIGNED_HI_OP
++#define TARGET_ASM_UNALIGNED_HI_OP "\t.2byte\t"
++#undef  TARGET_ASM_UNALIGNED_SI_OP
++#define TARGET_ASM_UNALIGNED_SI_OP "\t.4byte\t"
++#undef  TARGET_ASM_UNALIGNED_DI_OP
++#define TARGET_ASM_UNALIGNED_DI_OP "\t.8byte\t"
++#undef  TARGET_ASM_UNALIGNED_TI_OP
++#define TARGET_ASM_UNALIGNED_TI_OP NULL
++#endif
++
+ #undef TARGET_PRINT_OPERAND
+ #define TARGET_PRINT_OPERAND arm_print_operand
+ #undef TARGET_PRINT_OPERAND_ADDRESS
+@@ -656,6 +674,13 @@
+ #undef TARGET_LEGITIMATE_CONSTANT_P
+ #define TARGET_LEGITIMATE_CONSTANT_P arm_legitimate_constant_p
+ 
++#ifdef ARM_WINCE
++#undef TARGET_MS_BITFIELD_LAYOUT_P
++#define TARGET_MS_BITFIELD_LAYOUT_P arm_ms_bitfield_layout_p
++#undef TARGET_BINDS_LOCAL_P
++#define TARGET_BINDS_LOCAL_P arm_pe_binds_local_p
++#endif
++
+ #undef TARGET_CANNOT_FORCE_CONST_MEM
+ #define TARGET_CANNOT_FORCE_CONST_MEM arm_cannot_force_const_mem
+ 
+@@ -6063,9 +6088,13 @@
+       return (size < 0 || size > UNITS_PER_WORD);
+     }
+ 
+-  /* For the arm-wince targets we choose to be compatible with Microsoft's
+-     ARM and Thumb compilers, which always return aggregates in memory.  */
+-#ifndef ARM_WINCE
++#ifdef ARM_WINCE
++  if (TARGET_RETURN_AGGREGATES_IN_MEMORY
++      && (TREE_CODE (type) == RECORD_TYPE
++	  || TREE_CODE (type) == UNION_TYPE))
++    return 1;
++#endif
++
+   /* All structures/unions bigger than one word are returned in memory.
+      Also catch the case where int_size_in_bytes returns -1.  In this case
+      the aggregate is either huge or of variable size, and in either case
+@@ -6144,7 +6173,6 @@
+ 
+       return false;
+     }
+-#endif /* not ARM_WINCE */
+ 
+   /* Return all other types in memory.  */
+   return true;
+@@ -19818,7 +19846,9 @@
+       use_reg (&CALL_INSN_FUNCTION_USAGE (insn), fdpic_reg);
+     }
+ 
++#ifndef ARM_PE
+   if (TARGET_AAPCS_BASED)
++#endif
+     {
+       /* For AAPCS, IP and CC can be clobbered by veneers inserted by the
+ 	 linker.  We need to add an IP clobber to allow setting
+@@ -21623,6 +21653,7 @@
+   return "";
+ }
+ 
++#ifndef ARM_PE
+ /* Output in FILE asm statements needed to declare the NAME of the function
+    defined by its DECL node.  */
+ 
+@@ -21661,6 +21692,8 @@
+   ARM_OUTPUT_FN_UNWIND (file, TRUE);
+ }
+ 
++#endif
++
+ /* Write the function name into the code section, directly preceding
+    the function prologue.
+ 
+@@ -24842,6 +24875,8 @@
+   return default_assemble_integer (x, size, aligned_p);
+ }
+ 
++#ifdef OBJECT_FORMAT_ELF
++
+ static void
+ arm_elf_asm_cdtor (rtx symbol, int priority, bool is_ctor)
+ {
+@@ -24891,6 +24926,7 @@
+ {
+   arm_elf_asm_cdtor (symbol, priority, /*is_ctor=*/false);
+ }
++#endif
+ 
+ /* A finite state machine takes care of noticing whether or not instructions
+    can be conditionally executed, and thus decrease execution time and code
+@@ -28022,10 +28058,6 @@
+ #define STUB_NAME ".real_start_of"
+ 
+   fprintf (f, "\t.code\t16\n");
+-#ifdef ARM_PE
+-  if (arm_dllexport_name_p (name))
+-    name = arm_strip_name_encoding (name);
+-#endif
+   asm_fprintf (f, "\t.globl %s%U%s\n", STUB_NAME, name);
+   fprintf (f, "\t.thumb_func\n");
+   asm_fprintf (f, "%s%U%s:\n", STUB_NAME, name);
+@@ -28564,6 +28596,8 @@
+   default_file_start ();
+ }
+ 
++#ifndef ARM_PE
++
+ static void
+ arm_file_end (void)
+ {
+@@ -28600,7 +28634,6 @@
+     }
+ }
+ 
+-#ifndef ARM_PE
+ /* Symbols in the text segment can be accessed without indirecting via the
+    constant pool; it may take an extra binary operation, but this is still
+    faster than indirecting via memory.  Don't do this when not optimizing,
+@@ -30186,6 +30219,36 @@
+   return FALSE;
+ }
+ 
++#ifdef ARM_WINCE
++static bool
++arm_ms_bitfield_layout_p (const_tree record_type)
++{
++  return (TARGET_MS_BITFIELD_LAYOUT &&
++	  !lookup_attribute ("gcc_struct", TYPE_ATTRIBUTES (record_type)))
++    || lookup_attribute ("ms_struct", TYPE_ATTRIBUTES (record_type));
++}
++#endif
++
++int
++arm_major_arch (void)
++{
++  if (bitmap_bit_p(arm_active_target.isa, isa_bit_armv6))
++    return 6;
++  else if (bitmap_bit_p(arm_active_target.isa, isa_bit_armv5t))
++    return 5;
++  else if (bitmap_bit_p(arm_active_target.isa, isa_bit_armv4))
++    return 4;
++
++  /* This should gives us a nice ICE somewhere.  */
++  return -1;
++}
++
++bool
++arm_thumb_arch_p (void)
++{
++  return bitmap_bit_p(arm_active_target.isa, isa_bit_thumb);
++}
++
+ /* Output assembly for a shift instruction.
+    SET_FLAGS determines how the instruction modifies the condition codes.
+    0 - Do not set condition codes.
+--- a/gcc/config/arm/arm.opt
++++ b/gcc/config/arm/arm.opt
+@@ -243,6 +243,10 @@
+ EnumValue
+ Enum(processor_type) String(native) Value(-1) DriverOnly
+ 
++mreturn-aggregates-in-memory
++Target Mask(RETURN_AGGREGATES_IN_MEMORY)
++Return aggregates in memory
++
+ mvectorize-with-neon-quad
+ Target RejectNegative InverseMask(NEON_VECTORIZE_DOUBLE)
+ Use Neon quad-word (rather than double-word) registers for vectorization.
+--- a/gcc/config/arm/semi.h
++++ b/gcc/config/arm/semi.h
+@@ -60,7 +60,7 @@
+ #define ASM_SPEC "\
+ %{" FPIE_OR_FPIC_SPEC ": -k} \
+ %{mbig-endian:-EB} \
+-%(arm_cpu_spec) \
++%(asm_cpu_spec) \
+ %{mapcs-float:-mfloat} \
+ %{mfloat-abi=*} %{mfpu=*} \
+ %{mthumb-interwork:-mthumb-interwork} \
+--- a/gcc/configure
++++ b/gcc/configure
+@@ -8166,7 +8166,7 @@
+ 	   ;;
+      esac
+ else
+-  BUGURL="https://gcc.gnu.org/bugs/"
++  BUGURL="http://max.kellermann.name/projects/cegcc/"
+ 
+ fi
+ 
+--- a/gcc/configure.ac
++++ b/gcc/configure.ac
+@@ -1086,7 +1086,7 @@
+ AC_SUBST(CONFIGURE_SPECS)
+ 
+ ACX_PKGVERSION([GCC])
+-ACX_BUGURL([https://gcc.gnu.org/bugs/])
++ACX_BUGURL([http://max.kellermann.name/projects/cegcc/])
+ 
+ # Allow overriding the default URL for documentation
+ AC_ARG_WITH(documentation-root-url,
+--- a/gcc/cp/optimize.cc
++++ b/gcc/cp/optimize.cc
+@@ -304,7 +304,11 @@
+   DECL_ABSTRACT_P (fn) = false;
+   if (!DECL_WEAK (fn))
+     {
++      /* leave public on WinCE to work around "error: comdat-local
++	 function called by XYZ outside its comdat" */
++#ifndef ARM_PE
+       TREE_PUBLIC (fn) = false;
++#endif
+       DECL_EXTERNAL (fn) = false;
+       DECL_INTERFACE_KNOWN (fn) = true;
+     }
+--- a/gcc/tree-ssa-math-opts.cc
++++ b/gcc/tree-ssa-math-opts.cc
+@@ -2251,9 +2251,16 @@
+   /* opt_pass methods: */
+   virtual bool gate (function *)
+     {
++#ifdef ARM_WINCE
++      /* there's no sincos() on WinCE; it's emulated using cexp(), and
++	 cexp() calls sin() and cos(), which again will be optimized
++	 to sincos() - endless loop closed */
++      return false;
++#else
+       /* We no longer require either sincos or cexp, since powi expansion
+ 	 piggybacks on this pass.  */
+       return optimize;
++#endif
+     }
+ 
+   virtual unsigned int execute (function *);
+--- a/gcc/tsystem.h
++++ b/gcc/tsystem.h
+@@ -89,12 +89,16 @@
+ /* All systems have this header.  */
+ #include <sys/types.h>
+ 
++#ifndef UNDER_CE
++/* FIXME */
++
+ /* All systems have this header.  */
+ #include <errno.h>
+ 
+ #ifndef errno
+ extern int errno;
+ #endif
++#endif
+ 
+ /* If these system headers do not exist, fixincludes must create them.  */
+ #include <string.h>
+--- a/libgcc/config.host
++++ b/libgcc/config.host
+@@ -549,6 +549,18 @@
+ 	tmake_file="$tmake_file t-softfp-sfdf t-softfp-excl arm/t-softfp t-softfp"
+ 	extra_parts="$extra_parts crtfastmath.o"
+ 	unwind_header=config/arm/unwind-arm.h
++        ;;
++arm*-*-mingw32ce* | arm*-*-cegcc*)
++	extra_parts="crtbegin.o crtend.o"
++	tmake_file="$tmake_file arm/t-wince-pe"
++	case ${target_thread_file} in
++	  win32)
++	    tmake_file="$tmake_file i386/t-gthr-win32"
++	    ;;
++	  posix)
++	    tmake_file="i386/t-mingw-pthread $tmake_file"
++	    ;;
++	esac
+ 	;;
+ avr-*-*)
+ 	# Make HImode functions for AVR
+--- a/libgcc/config/arm/bpabi.S
++++ b/libgcc/config/arm/bpabi.S
+@@ -22,7 +22,9 @@
+    see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+    <http://www.gnu.org/licenses/>.  */
+ 
++#ifndef UNDER_CE
+ 	.cfi_sections .debug_frame
++#endif
+ 
+ #ifdef __ARM_EABI__
+ /* Some attributes that are common to all routines in this file.  */
+--- a/libgcc/config/arm/ieee754-df.S
++++ b/libgcc/config/arm/ieee754-df.S
+@@ -38,7 +38,9 @@
+  * from sp used to compute the CFA.
+  */
+ 
++#ifndef UNDER_CE
+ 	.cfi_sections .debug_frame
++#endif
+ 
+ #ifndef __ARMEB__
+ #define xl r0
+@@ -89,10 +91,12 @@
+ ARM_FUNC_ALIAS aeabi_dadd adddf3
+ 
+ 1:  do_push {r4, r5, lr}        @ sp -= 12
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 12   @ CFA is now sp + previousOffset + 12
+ 	.cfi_rel_offset r4, 0       @ Registers are saved from sp to sp + 8
+ 	.cfi_rel_offset r5, 4
+ 	.cfi_rel_offset lr, 8
++#endif
+ 
+ 	@ Look for zeroes, equal values, INF, or NAN.
+ 	shift1	lsl, r4, xh, #1
+@@ -446,10 +450,12 @@
+ 	RETc(eq)
+ 
+ 	do_push {r4, r5, lr}        @ sp -= 12
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 12   @ CFA is now sp + previousOffset + 12
+ 	.cfi_rel_offset r4, 0       @ Registers are saved from sp + 0 to sp + 8.
+ 	.cfi_rel_offset r5, 4
+ 	.cfi_rel_offset lr, 8
++#endif
+ 
+ 	mov	r4, #0x400		@ initial exponent
+ 	add	r4, r4, #(52-1 - 1)
+@@ -474,10 +480,12 @@
+ 	RETc(eq)
+ 
+ 	do_push {r4, r5, lr}        @ sp -= 12
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 12   @ CFA is now sp + previousOffset + 12
+ 	.cfi_rel_offset r4, 0       @ Registers are saved from sp + 0 to sp + 8.
+ 	.cfi_rel_offset r5, 4
+ 	.cfi_rel_offset lr, 8
++#endif
+ 
+ 	mov	r4, #0x400		@ initial exponent
+ 	add	r4, r4, #(52-1 - 1)
+@@ -519,10 +527,12 @@
+ 
+ 	@ value was denormalized.  We can normalize it now.
+ 	do_push	{r4, r5, lr}
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 12   @ CFA is now sp + previousOffset + 12
+ 	.cfi_rel_offset r4, 0       @ Registers are saved from sp + 0 to sp + 8.
+ 	.cfi_rel_offset r5, 4
+ 	.cfi_rel_offset lr, 8
++#endif
+ 
+ 	mov	r4, #0x380		@ setup corresponding exponent
+ 	and	r5, xh, #0x80000000	@ move sign bit in r5
+@@ -536,37 +546,45 @@
+ ARM_FUNC_START floatundidf
+ ARM_FUNC_ALIAS aeabi_ul2d floatundidf
+ 	CFI_START_FUNCTION
++#ifndef UNDER_CE
+ 	.cfi_remember_state        @ Save the current CFA state.
++#endif
+ 
+ 	orrs	r2, r0, r1
+ 	do_it	eq
+ 	RETc(eq)
+ 
+ 	do_push {r4, r5, lr}       @ sp -= 12
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 12  @ CFA is now sp + previousOffset + 12
+ 	.cfi_rel_offset r4, 0      @ Registers are saved from sp + 0 to sp + 8
+ 	.cfi_rel_offset r5, 4
+ 	.cfi_rel_offset lr, 8
++#endif
+ 
+ 	mov	r5, #0
+ 	b	2f
+ 
+ ARM_FUNC_START floatdidf
+ ARM_FUNC_ALIAS aeabi_l2d floatdidf
++#ifndef UNDER_CE
+ 	.cfi_restore_state
+ 	@ Restore the CFI state we saved above. If we didn't do this then the
+ 	@ following instructions would have the CFI state that was set by the
+ 	@ offset adjustments made in floatundidf.
++#endif
+ 
+ 	orrs	r2, r0, r1
+ 	do_it	eq
+ 	RETc(eq)
+ 
+ 	do_push {r4, r5, lr}       @ sp -= 12
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 12  @ CFA is now sp + previousOffset + 12
+ 	.cfi_rel_offset r4, 0      @ Registers are saved from sp to sp + 8
+ 	.cfi_rel_offset r5, 4
+ 	.cfi_rel_offset lr, 8
++#endif
+ 
+ 	ands	r5, ah, #0x80000000	@ sign bit in r5
+ 	bpl	2f
+@@ -635,11 +653,13 @@
+ 	CFI_START_FUNCTION
+ 
+ 	do_push {r4, r5, r6, lr}    @ sp -= 16
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 16   @ CFA is now sp + previousOffset + 16
+ 	.cfi_rel_offset r4, 0       @ Registers are saved from sp to sp + 12.
+ 	.cfi_rel_offset r5, 4
+ 	.cfi_rel_offset r6, 8
+ 	.cfi_rel_offset lr, 12
++#endif
+ 
+ 	@ Mask out exponents, trap any zero/denormal/INF/NAN.
+ 	mov	ip, #0xff
+@@ -888,11 +908,13 @@
+ 	CFI_START_FUNCTION
+ 	
+ 	do_push	{r4, r5, r6, lr}
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 16
+ 	.cfi_rel_offset r4, 0
+ 	.cfi_rel_offset r5, 4
+ 	.cfi_rel_offset r6, 8
+ 	.cfi_rel_offset lr, 12
++#endif
+ 
+ 	@ Mask out exponents, trap any zero/denormal/INF/NAN.
+ 	mov	ip, #0xff
+@@ -1103,10 +1125,12 @@
+ 	mov	ip, #1			@ how should we specify unordered here?
+ 
+ 1:	str	ip, [sp, #-4]!
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 4        @ CFA is now sp + previousOffset + 4.
+ 	@ We're not adding CFI for ip as it's pushed into the stack
+ 	@ only because it may be popped off later as a return value
+ 	@ (i.e. we're not preserving it anyways).
++#endif
+ 
+ 	@ Trap any INF/NAN first.
+ 	mov	ip, xh, lsl #1
+@@ -1115,6 +1139,7 @@
+ 	do_it	ne
+ 	COND(mvn,s,ne)	ip, ip, asr #21
+ 	beq	3f
++#ifndef UNDER_CE
+ 	.cfi_remember_state
+ 	@ Save the current CFI state.  This is done because the branch
+ 	@ is conditional, and if we don't take it we'll issue a
+@@ -1122,10 +1147,13 @@
+ 	@ however, the .cfi_adjust_cfa_offset from the non-branch code
+ 	@ will affect the branch code as well.  To avoid this we'll
+ 	@ restore the current state before executing the branch code.
++#endif
+ 
+ 	@ Test for equality.  Note that 0.0 is equal to -0.0.
+ 2:	add	sp, sp, #4
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset -4       @ CFA is now sp + previousOffset.
++#endif
+ 
+ 	orrs	ip, xl, xh, lsl #1	@ if x == 0.0 or -0.0
+ 	do_it	eq, e
+@@ -1157,9 +1185,11 @@
+ 
+ 3:  @ Look for a NAN.
+ 
++#ifndef UNDER_CE
+ 	@ Restore the previous CFI state (i.e. keep the CFI state as it was
+ 	@ before the branch).
+ 	.cfi_restore_state
++#endif
+ 
+ 	mov ip, xh, lsl #1
+ 	mvns	ip, ip, asr #21
+@@ -1173,7 +1203,9 @@
+ 	beq	2b			@ y is not NAN
+ 
+ 5:	ldr	r0, [sp], #4		@ unordered return code
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset -4       @ CFA is now sp + previousOffset.
++#endif
+ 
+ 	RET
+ 
+@@ -1203,9 +1235,11 @@
+ 	@ The status-returning routines are required to preserve all
+ 	@ registers except ip, lr, and cpsr.
+ 6:	do_push	{r0, lr}
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8.
+ 	.cfi_rel_offset r0, 0     @ Previous r0 is saved at sp.
+ 	.cfi_rel_offset lr, 4     @ Previous lr is saved at sp + 4.
++#endif
+ 
+ 	ARM_CALL cmpdf2
+ 	@ Set the Z flag correctly, and the C flag unconditionally.
+@@ -1226,8 +1260,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str lr, [sp, #-8]!        @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cdcmple
+ 	do_it	eq, e
+@@ -1243,8 +1279,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str lr, [sp, #-8]!        @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cdcmple
+ 	do_it	cc, e
+@@ -1259,8 +1297,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str lr, [sp, #-8]!        @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cdcmple
+ 	do_it	ls, e
+@@ -1275,8 +1315,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str lr, [sp, #-8]!        @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cdrcmple
+ 	do_it	ls, e
+@@ -1291,8 +1333,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str lr, [sp, #-8]!        @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cdrcmple
+ 	do_it	cc, e
+@@ -1310,7 +1354,9 @@
+ 
+ ARM_FUNC_START unorddf2
+ ARM_FUNC_ALIAS aeabi_dcmpun unorddf2
++#ifndef UNDER_CE
+ 	.cfi_startproc
++#endif
+ 
+ 	mov	ip, xh, lsl #1
+ 	mvns	ip, ip, asr #21
+@@ -1328,7 +1374,9 @@
+ 3:	mov	r0, #1			@ arguments are unordered.
+ 	RET
+ 
++#ifndef UNDER_CE
+ 	.cfi_endproc
++#endif
+ 	FUNC_END aeabi_dcmpun
+ 	FUNC_END unorddf2
+ 
+--- a/libgcc/config/arm/ieee754-sf.S
++++ b/libgcc/config/arm/ieee754-sf.S
+@@ -805,10 +805,12 @@
+ 	mov	ip, #1			@ how should we specify unordered here?
+ 
+ 1:	str	ip, [sp, #-4]!
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 4  @ CFA is now sp + previousOffset + 4.
+ 	@ We're not adding CFI for ip as it's pushed into the stack only because
+ 	@ it may be popped off later as a return value (i.e. we're not preserving
+ 	@ it anyways).
++#endif
+ 
+ 	@ Trap any INF/NAN first.
+ 	mov	r2, r0, lsl #1
+@@ -817,17 +819,21 @@
+ 	do_it	ne
+ 	COND(mvn,s,ne)	ip, r3, asr #24
+ 	beq	3f
++#ifndef UNDER_CE
+ 	.cfi_remember_state
+ 	@ Save the current CFI state. This is done because the branch is conditional,
+ 	@ and if we don't take it we'll issue a .cfi_adjust_cfa_offset and return.
+ 	@ If we do take it, however, the .cfi_adjust_cfa_offset from the non-branch
+ 	@ code will affect the branch code as well. To avoid this we'll restore
+ 	@ the current state before executing the branch code.
++#endif
+ 
+ 	@ Compare values.
+ 	@ Note that 0.0 is equal to -0.0.
+ 2:	add	sp, sp, #4
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset -4       @ CFA is now sp + previousOffset.
++#endif
+ 
+ 	orrs	ip, r2, r3, lsr #1	@ test if both are 0, clear C flag
+ 	do_it	ne
+@@ -848,7 +854,9 @@
+ 
+ 	@ Restore the previous CFI state (i.e. keep the CFI state as it was
+ 	@ before the branch).
++#ifndef UNDER_CE
+ 	.cfi_restore_state
++#endif
+ 
+ 	mvns	ip, r2, asr #24
+ 	bne	4f
+@@ -860,7 +868,9 @@
+ 	beq	2b			@ r1 is not NAN
+ 
+ 5:	ldr	r0, [sp], #4		@ return unordered code.
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset -4       @ CFA is now sp + previousOffset.
++#endif
+ 	RET
+ 
+ 	CFI_END_FUNCTION
+@@ -886,12 +896,14 @@
+ 	@ The status-returning routines are required to preserve all
+ 	@ registers except ip, lr, and cpsr.
+ 6:	do_push	{r0, r1, r2, r3, lr}
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 20  @ CFA is at sp + previousOffset + 20
+ 	.cfi_rel_offset r0, 0      @ Registers are saved from sp to sp + 16
+ 	.cfi_rel_offset r1, 4
+ 	.cfi_rel_offset r2, 8
+ 	.cfi_rel_offset r3, 12
+ 	.cfi_rel_offset lr, 16
++#endif
+ 
+ 	ARM_CALL cmpsf2
+ 	@ Set the Z flag correctly, and the C flag unconditionally.
+@@ -911,8 +923,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str	lr, [sp, #-8]!    @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cfcmple
+ 	do_it	eq, e
+@@ -927,8 +941,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str	lr, [sp, #-8]!    @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cfcmple
+ 	do_it	cc, e
+@@ -943,8 +959,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str	lr, [sp, #-8]!    @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cfcmple
+ 	do_it	ls, e
+@@ -959,8 +977,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str	lr, [sp, #-8]!    @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cfrcmple
+ 	do_it	ls, e
+@@ -975,8 +995,10 @@
+ 	CFI_START_FUNCTION
+ 
+ 	str	lr, [sp, #-8]!    @ sp -= 8
++#ifndef UNDER_CE
+ 	.cfi_adjust_cfa_offset 8  @ CFA is now sp + previousOffset + 8
+ 	.cfi_rel_offset lr, 0     @ lr is at sp
++#endif
+ 
+ 	ARM_CALL aeabi_cfrcmple
+ 	do_it	cc, e
+--- a/libgcc/config/arm/lib1funcs.S
++++ b/libgcc/config/arm/lib1funcs.S
+@@ -2171,13 +2171,17 @@
+ #endif /* Arch supports thumb.  */
+ 
+ .macro CFI_START_FUNCTION
++#ifndef UNDER_CE
+ 	.cfi_startproc
+ 	.cfi_remember_state
++#endif
+ .endm
+ 
+ .macro CFI_END_FUNCTION
++#ifndef UNDER_CE
+ 	.cfi_restore_state
+ 	.cfi_endproc
++#endif
+ .endm
+ 
+ #ifndef __symbian__
+--- a/libgcc/config/arm/t-wince-pe
++++ b/libgcc/config/arm/t-wince-pe
+@@ -1 +1,17 @@
+-LIB1ASMFUNCS += _udivsi3 _divsi3 _umodsi3 _modsi3 _dvmd_tls _call_via_rX _interwork_call_via_rX _clzsi2 _clzdi2 _ctzsi2
++LIB1ASMSRC = arm/lib1funcs.S
++LIB1ASMFUNCS += _udivsi3 _divsi3 _umodsi3 _modsi3 _dvmd_tls \
++	_clzsi2 _clzdi2 _ctzsi2 \
++	_arm_negdf2 _arm_addsubdf3 _arm_muldivdf3 _arm_cmpdf2 _arm_unorddf2 \
++	_arm_fixdfsi _arm_fixunsdfsi \
++	_arm_truncdfsf2 _arm_negsf2 _arm_addsubsf3 _arm_muldivsf3 \
++	_arm_cmpsf2 _arm_unordsf2 _arm_fixsfsi _arm_fixunssfsi
++
++CUSTOM_CRTSTUFF = yes
++
++crtbegin.o: $(srcdir)/config/i386/cygming-crtbegin.c
++	$(crt_compile) -fno-omit-frame-pointer -c $<
++
++# We intentionally use a implementation-reserved init priority of 0,
++# so allow the warning.
++crtend.o: $(srcdir)/config/i386/cygming-crtend.c
++	$(crt_compile) -fno-omit-frame-pointer -Wno-error -c $<
+--- a/libgcc/config/i386/cygming-crtend.c
++++ b/libgcc/config/i386/cygming-crtend.c
+@@ -56,6 +56,8 @@
+ extern void __gcc_register_frame (void); 
+ extern void __gcc_deregister_frame (void);
+ 
++#ifndef UNDER_CE
++
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wprio-ctor-dtor"
+ static void register_frame_ctor (void) __attribute__ ((constructor (0)));
+@@ -79,3 +81,5 @@
+   __gcc_deregister_frame ();
+ }
+ #endif
++
++#endif
+--- a/libgcc/config/i386/gthr-win32.c
++++ b/libgcc/config/i386/gthr-win32.c
+@@ -27,6 +27,7 @@
+ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+ <http://www.gnu.org/licenses/>.  */
+ 
++#define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+ #ifndef __GTHREAD_HIDE_WIN32API
+ # define __GTHREAD_HIDE_WIN32API 1
+@@ -68,7 +69,7 @@
+ __gthr_win32_once (__gthread_once_t *once, void (*func) (void))
+ {
+   if (once == NULL || func == NULL)
+-    return EINVAL;
++    return -1;
+ 
+   if (! once->done)
+     {
+--- a/libgcc/config/i386/gthr-win32.h
++++ b/libgcc/config/i386/gthr-win32.h
+@@ -66,10 +66,12 @@
+ 
+ #define __GTHREADS 1
+ 
++#ifndef UNDER_CE
+ #include <errno.h>
+ #ifdef __MINGW32__
+ #include <_mingw.h>
+ #endif
++#endif
+ 
+ #ifndef __UNUSED_PARAM
+ #define __UNUSED_PARAM(x) x
+@@ -528,7 +530,9 @@
+ 
+ #define NOGDI
+ #include <windows.h>
++#ifndef UNDER_CE
+ #include <errno.h>
++#endif
+ 
+ static inline int
+ __gthread_once (__gthread_once_t *__once, void (*__func) (void))
+@@ -536,7 +540,11 @@
+   if (! __gthread_active_p ())
+     return -1;
+   else if (__once == NULL || __func == NULL)
++#ifdef UNDER_CE
++    return -1;
++#else
+     return EINVAL;
++#endif
+ 
+   if (! __once->done)
+     {
+--- a/libgcc/libgcc2.c
++++ b/libgcc/libgcc2.c
+@@ -2272,7 +2272,7 @@
+ 
+ /* Jump to a trampoline, loading the static chain address.  */
+ 
+-#if defined(WINNT) && ! defined(__CYGWIN__)
++#if defined(WINNT) && (! defined(__CYGWIN__)) && (! defined(__arm__))
+ #include <windows.h>
+ int getpagesize (void);
+ int mprotect (char *,int, int);
+--- a/libstdc++-v3/acinclude.m4
++++ b/libstdc++-v3/acinclude.m4
+@@ -3200,7 +3200,9 @@
+ 			using ::wcscat;
+ 			using ::wcschr;
+ 			using ::wcscmp;
++			#ifndef UNDER_CE
+ 			using ::wcscoll;
++			#endif
+ 			using ::wcscpy;
+ 			using ::wcscspn;
+ 			using ::wcsftime;
+@@ -3217,7 +3219,9 @@
+ 			using ::wcstok;
+ 			using ::wcstol;
+ 			using ::wcstoul;
++			#ifndef UNDER_CE
+ 			using ::wcsxfrm;
++			#endif
+ 			using ::wctob;
+ 			using ::wmemchr;
+ 			using ::wmemcmp;
+--- a/libstdc++-v3/config/io/basic_file_stdio.cc
++++ b/libstdc++-v3/config/io/basic_file_stdio.cc
+@@ -28,7 +28,9 @@
+ 
+ #include <bits/basic_file.h>
+ #include <fcntl.h>
++#ifndef UNDER_CE
+ #include <errno.h>
++#endif
+ 
+ #ifdef _GLIBCXX_HAVE_POLL
+ #include <poll.h>
+@@ -65,6 +67,10 @@
+ 
+ #include <limits> // For <off_t>::max() and min() and <streamsize>::max()
+ 
++#ifdef UNDER_CE
++#include <windows.h>
++#endif
++
+ namespace
+ {
+   // Map ios_base::openmode flags to a string for use in fopen().
+@@ -132,8 +138,10 @@
+ #else
+ 	const std::streamsize __ret = write(__fd, __s, __nleft);
+ #endif
++#ifndef UNDER_CE
+ 	if (__ret == -1L && errno == EINTR)
+ 	  continue;
++#endif
+ 	if (__ret == -1L)
+ 	  break;
+ 
+@@ -166,8 +174,10 @@
+ 	__iov[0].iov_len = __n1_left;
+ 
+ 	const std::streamsize __ret = writev(__fd, __iov, 2);
++#ifndef UNDER_CE
+ 	if (__ret == -1L && errno == EINTR)
+ 	  continue;
++#endif
+ 	if (__ret == -1L)
+ 	  break;
+ 
+@@ -209,6 +219,9 @@
+     __basic_file* __ret = NULL;
+     if (!this->is_open() && __file)
+       {
++#ifdef UNDER_CE
++	int __err = fflush(__file);
++#else
+ 	int __err, __save_errno = errno;
+ 	// POSIX guarantees that fflush sets errno on error, but C doesn't.
+ 	errno = 0;
+@@ -216,6 +229,7 @@
+ 	  __err = fflush(__file);
+ 	while (__err && errno == EINTR);
+ 	errno = __save_errno;
++#endif
+ 	if (!__err)
+ 	  {
+ 	    _M_cfile = __file;
+@@ -235,7 +249,12 @@
+       {
+ 	char* __buf = NULL;
+ 	_M_cfile_created = true;
+-	if (__fd == 0)
++#ifdef UNDER_CE
++	const int stdin_fd = fileno(stdin);
++#else
++	const int stdin_fd = 0;
++#endif
++	if (__fd == stdin_fd)
+ 	  setvbuf(_M_cfile, __buf, _IONBF, 0);
+ 	__ret = this;
+       }
+@@ -330,13 +349,17 @@
+   __basic_file<char>::xsgetn(char* __s, streamsize __n)
+   {
+     streamsize __ret;
++#ifndef UNDER_CE
+     do
++#endif
+ #ifdef _GLIBCXX_USE_STDIO_PURE
+       __ret = fread(__s, 1, __n, this->file());
+ #else
+       __ret = read(this->fd(), __s, __n);
+ #endif
++#ifndef UNDER_CE
+     while (__ret == -1L && errno == EINTR);
++#endif
+     return __ret;
+   }
+ 
+@@ -399,6 +422,11 @@
+   streamsize
+   __basic_file<char>::showmanyc()
+   {
++#ifdef __MINGW32CE__
++    BY_HANDLE_FILE_INFORMATION finfo;
++    if (GetFileInformationByHandle((HANDLE)this->fd(), &finfo))
++      return finfo.nFileSizeLow - SetFilePointer((HANDLE)this->fd(), 0, NULL, FILE_CURRENT);
++#else
+ #if !defined(_GLIBCXX_NO_IOCTL) && !defined(_GLIBCXX_USE_STDIO_PURE)
+ #ifdef FIONREAD
+     // Pipes and sockets.
+@@ -408,6 +436,7 @@
+       return __num;
+ #endif
+ #endif
++#endif
+ 
+ #if defined(_GLIBCXX_HAVE_POLL) && !defined(_GLIBCXX_USE_STDIO_PURE)
+     // Cheap test.
+--- a/libstdc++-v3/config/locale/generic/c_locale.cc
++++ b/libstdc++-v3/config/locale/generic/c_locale.cc
+@@ -28,7 +28,9 @@
+ 
+ // Written by Benjamin Kosnik <bkoz@redhat.com>
+ 
++#ifndef UNDER_CE
+ #include <cerrno>  // For errno
++#endif
+ #include <cmath>  // For isinf, finite, finitef, fabs
+ #include <cstdlib>  // For strof, strtold
+ #include <cstring>
+@@ -44,6 +46,7 @@
+ {
+ _GLIBCXX_BEGIN_NAMESPACE_VERSION
+ 
++#ifndef UNDER_CE
+   namespace
+   {
+     struct _Save_errno
+@@ -69,6 +72,7 @@
+       return __sav;
+     }
+   }
++#endif
+ 
+   template<>
+     void
+@@ -76,12 +80,14 @@
+ 		   const __c_locale&) throw()
+     {
+       // Assumes __s formatted for "C" locale.
++#ifndef UNDER_CE
+       const char* __sav = __set_C_locale();
+       if (!__sav)
+ 	{
+ 	  __err = ios_base::failbit;
+ 	  return;
+ 	}
++#endif
+       char* __sanity;
+       bool __overflow = false;
+ 
+@@ -132,8 +138,10 @@
+ 	  __err = ios_base::failbit;
+ 	}
+ 
++#ifndef UNDER_CE
+       setlocale(LC_ALL, __sav);
+       delete [] __sav;
++#endif
+     }
+ 
+   template<>
+@@ -142,12 +150,14 @@
+ 		   const __c_locale&) throw()
+     {
+       // Assumes __s formatted for "C" locale.
++#ifndef UNDER_CE
+       const char* __sav = __set_C_locale();
+       if (!__sav)
+ 	{
+ 	  __err = ios_base::failbit;
+ 	  return;
+ 	}
++#endif
+       char* __sanity;
+ 
+ #if !__DBL_HAS_INFINITY__
+@@ -178,8 +188,10 @@
+ 	  __err = ios_base::failbit;
+ 	}
+ 
++#ifndef UNDER_CE
+       setlocale(LC_ALL, __sav);
+       delete [] __sav;
++#endif
+     }
+ 
+   template<>
+@@ -188,12 +200,14 @@
+ 		   ios_base::iostate& __err, const __c_locale&) throw()
+     {
+       // Assumes __s formatted for "C" locale.
++#ifndef UNDER_CE
+       const char* __sav = __set_C_locale();
+       if (!__sav)
+ 	{
+ 	  __err = ios_base::failbit;
+ 	  return;
+ 	}
++#endif
+ 
+ #if !__LDBL_HAS_INFINITY__
+       const _Save_errno __save_errno;
+@@ -231,8 +245,10 @@
+ 	  __err = ios_base::failbit;
+ 	}
+ 
++#ifndef UNDER_CE
+       setlocale(LC_ALL, __sav);
+       delete [] __sav;
++#endif
+     }
+ 
+   void
+--- a/libstdc++-v3/config/locale/generic/c_locale.h
++++ b/libstdc++-v3/config/locale/generic/c_locale.h
+@@ -57,6 +57,7 @@
+ 		   const int __size __attribute__((__unused__)),
+ 		   const char* __fmt, ...)
+   {
++#ifndef UNDER_CE
+     char* __old = std::setlocale(LC_NUMERIC, 0);
+     char* __sav = 0;
+     if (__builtin_strcmp(__old, "C"))
+@@ -66,6 +67,7 @@
+ 	__builtin_memcpy(__sav, __old, __len);
+ 	std::setlocale(LC_NUMERIC, "C");
+       }
++#endif
+ 
+     __builtin_va_list __args;
+     __builtin_va_start(__args, __fmt);
+@@ -78,11 +80,13 @@
+ 
+     __builtin_va_end(__args);
+ 
++#ifndef UNDER_CE
+     if (__sav)
+       {
+ 	std::setlocale(LC_NUMERIC, __sav);
+ 	delete [] __sav;
+       }
++#endif
+     return __ret;
+   }
+ 
+--- a/libstdc++-v3/config/locale/generic/collate_members.cc
++++ b/libstdc++-v3/config/locale/generic/collate_members.cc
+@@ -42,7 +42,12 @@
+     collate<char>::_M_compare(const char* __one,
+ 			      const char* __two) const throw()
+     {
++#ifdef UNDER_CE
++      // TODO
++      int __cmp = strcasecmp(__one, __two);
++#else
+       int __cmp = strcoll(__one, __two);
++#endif
+       return (__cmp >> (8 * sizeof (int) - 2)) | (__cmp != 0);
+     }
+ 
+@@ -50,7 +55,15 @@
+     size_t
+     collate<char>::_M_transform(char* __to, const char* __from,
+ 				size_t __n) const throw()
+-    { return strxfrm(__to, __from, __n); }
++    {
++#ifdef UNDER_CE
++	    // TODO
++	    strncpy(__to, __from, __n);
++	    return strlen(__from);
++#else
++	    return strxfrm(__to, __from, __n);
++#endif
++    }
+ 
+ #ifdef _GLIBCXX_USE_WCHAR_T
+   template<>
+@@ -58,7 +71,11 @@
+     collate<wchar_t>::_M_compare(const wchar_t* __one,
+ 				 const wchar_t* __two) const throw()
+     {
++#ifdef UNDER_CE
++      int __cmp = _wcsicmp(__one, __two);
++#else
+       int __cmp = wcscoll(__one, __two);
++#endif
+       return (__cmp >> (8 * sizeof (int) - 2)) | (__cmp != 0);
+     }
+ 
+@@ -66,7 +83,15 @@
+     size_t
+     collate<wchar_t>::_M_transform(wchar_t* __to, const wchar_t* __from,
+ 				   size_t __n) const throw()
+-    { return wcsxfrm(__to, __from, __n); }
++    {
++#ifdef UNDER_CE
++      // TODO
++      wcsncpy(__to, __from, __n);
++      return wcslen(__from);
++#else
++      return wcsxfrm(__to, __from, __n);
++#endif
++    }
+ #endif
+ 
+ _GLIBCXX_END_NAMESPACE_VERSION
+--- a/libstdc++-v3/config/locale/generic/time_members.cc
++++ b/libstdc++-v3/config/locale/generic/time_members.cc
+@@ -43,14 +43,18 @@
+     _M_put(char* __s, size_t __maxlen, const char* __format,
+ 	   const tm* __tm) const throw()
+     {
++#ifndef UNDER_CE
+       char* __old = setlocale(LC_ALL, 0);
+       const size_t __llen = strlen(__old) + 1;
+       char* __sav = new char[__llen];
+       memcpy(__sav, __old, __llen);
+       setlocale(LC_ALL, _M_name_timepunct);
++#endif
+       const size_t __len = strftime(__s, __maxlen, __format, __tm);
++#ifndef UNDER_CE
+       setlocale(LC_ALL, __sav);
+       delete [] __sav;
++#endif
+       // Make sure __s is null terminated.
+       if (__len == 0)
+ 	__s[0] = '\0';
+@@ -128,14 +132,18 @@
+     _M_put(wchar_t* __s, size_t __maxlen, const wchar_t* __format,
+ 	   const tm* __tm) const throw()
+     {
++#ifndef UNDER_CE
+       char* __old = setlocale(LC_ALL, 0);
+       const size_t __llen = strlen(__old) + 1;
+       char* __sav = new char[__llen];
+       memcpy(__sav, __old, __llen);
+       setlocale(LC_ALL, _M_name_timepunct);
++#endif
+       const size_t __len = wcsftime(__s, __maxlen, __format, __tm);
++#ifndef UNDER_CE
+       setlocale(LC_ALL, __sav);
+       delete [] __sav;
++#endif
+       // Make sure __s is null terminated.
+       if (__len == 0)
+ 	__s[0] = L'\0';
+--- a/libstdc++-v3/config/os/mingw32/error_constants.h
++++ b/libstdc++-v3/config/os/mingw32/error_constants.h
+@@ -31,7 +31,9 @@
+ #  define _GLIBCXX_ERROR_CONSTANTS
+ 
+ #include <bits/c++config.h>
++#ifndef UNDER_CE
+ #include <cerrno>
++#endif /* !UNDER_CE */
+ 
+ namespace std _GLIBCXX_VISIBILITY(default)
+ {
+@@ -41,6 +43,93 @@
+ // replaced by Winsock WSA-prefixed equivalents.
+   enum class errc
+     {
++#ifdef UNDER_CE
++      /* Windows CE has no usable <errno.h> (the mingwrt header defers
++	 to a nonexistent CRT header via #include_next), so spell out
++	 the values here.  Values below 100 follow the classic MinGW
++	 errno numbering used by the mingwrt-CE <errno.h>; values from
++	 100 upwards follow the MSVC/mingw-w64 numbering for error
++	 codes that have no classic errno value.  */
++      no_error = 				0,
++      address_family_not_supported = 		102,
++      address_in_use = 				100,
++      address_not_available = 			101,
++      already_connected = 			113,
++      argument_list_too_long = 			7,
++      argument_out_of_domain = 			33,
++      bad_address = 				14,
++      bad_file_descriptor = 			9,
++      bad_message = 				104,
++      broken_pipe = 				32,
++      connection_aborted = 			106,
++      connection_already_in_progress = 		103,
++      connection_refused = 			107,
++      connection_reset = 			108,
++      cross_device_link = 			18,
++      destination_address_required = 		109,
++      device_or_resource_busy = 		16,
++      directory_not_empty = 			41,
++      executable_format_error = 		8,
++      file_exists = 				17,
++      file_too_large = 				27,
++      filename_too_long = 			38,
++      function_not_supported = 			40,
++      host_unreachable = 			110,
++      identifier_removed = 			111,
++      illegal_byte_sequence = 			42,
++      inappropriate_io_control_operation = 	25,
++      interrupted = 				4,
++      invalid_argument = 			22,
++      invalid_seek = 				29,
++      io_error = 				5,
++      is_a_directory = 				21,
++      message_size = 				115,
++      network_down = 				116,
++      network_reset = 				117,
++      network_unreachable = 			118,
++      no_buffer_space = 			119,
++      no_child_process = 			10,
++      no_link = 				121,
++      no_lock_available = 			39,
++      no_message_available = 			120,
++      no_message = 				122,
++      no_protocol_option = 			123,
++      no_space_on_device = 			28,
++      no_stream_resources = 			124,
++      no_such_device_or_address = 		6,
++      no_such_device = 				19,
++      no_such_file_or_directory = 		2,
++      no_such_process = 			3,
++      not_a_directory = 			20,
++      not_a_socket = 				128,
++      not_a_stream = 				125,
++      not_connected = 				126,
++      not_enough_memory = 			12,
++      not_supported = 				129,
++      operation_canceled = 			105,
++      operation_in_progress = 			112,
++      operation_not_permitted = 		1,
++      operation_not_supported = 		130,
++      operation_would_block = 			140,
++      owner_dead = 				133,
++      permission_denied = 			13,
++      protocol_error = 				134,
++      protocol_not_supported = 			135,
++      read_only_file_system = 			30,
++      resource_deadlock_would_occur = 		36,
++      resource_unavailable_try_again = 		11,
++      result_out_of_range = 			34,
++      state_not_recoverable = 			127,
++      stream_timeout = 				137,
++      text_file_busy = 				139,
++      timed_out = 				138,
++      too_many_files_open_in_system = 		23,
++      too_many_files_open = 			24,
++      too_many_links = 				31,
++      too_many_symbolic_link_levels = 		114,
++      value_too_large = 			132,
++      wrong_protocol_type = 			136,
++#else /* UNDER_CE */
+ //    address_family_not_supported = 		EAFNOSUPPORT,
+ //    address_in_use = 				EADDRINUSE,
+ //    address_not_available = 			EADDRNOTAVAIL,
+@@ -134,6 +223,7 @@
+       value_too_large = 			EOVERFLOW
+ #endif
+ //    wrong_protocol_type = 			EPROTOTYPE
++#endif /* !UNDER_CE */
+    };
+ 
+ _GLIBCXX_END_NAMESPACE_VERSION
+--- a/libstdc++-v3/config/os/mingw32/os_defines.h
++++ b/libstdc++-v3/config/os/mingw32/os_defines.h
+@@ -30,6 +30,17 @@
+ #ifndef _GLIBCXX_OS_DEFINES
+ #  define _GLIBCXX_OS_DEFINES
+ 
++#ifdef UNDER_CE
++/* The mingwrt-CE <stdint.h> hides the limit/constant macros from C++
++   unless these are defined (pre-C++11 C99 convention).  */
++# ifndef __STDC_LIMIT_MACROS
++#  define __STDC_LIMIT_MACROS 1
++# endif
++# ifndef __STDC_CONSTANT_MACROS
++#  define __STDC_CONSTANT_MACROS 1
++# endif
++#endif
++
+ // System-specific #define, typedefs, corrections, etc, go here.  This
+ // file will come before all others.
+ 
+--- a/libstdc++-v3/configure
++++ b/libstdc++-v3/configure
+@@ -17143,7 +17143,9 @@
+ 			using ::wcscat;
+ 			using ::wcschr;
+ 			using ::wcscmp;
++			#ifndef UNDER_CE
+ 			using ::wcscoll;
++			#endif
+ 			using ::wcscpy;
+ 			using ::wcscspn;
+ 			using ::wcsftime;
+@@ -17160,7 +17162,9 @@
+ 			using ::wcstok;
+ 			using ::wcstol;
+ 			using ::wcstoul;
++			#ifndef UNDER_CE
+ 			using ::wcsxfrm;
++			#endif
+ 			using ::wctob;
+ 			using ::wmemchr;
+ 			using ::wmemcmp;
+--- a/libstdc++-v3/include/bits/fstream.tcc
++++ b/libstdc++-v3/include/bits/fstream.tcc
+@@ -38,7 +38,9 @@
+ 
+ #include <bits/cxxabi_forced.h>
+ #include <bits/move.h>   // for swap
++#ifndef UNDER_CE
+ #include <cerrno>
++#endif /* !UNDER_CE */
+ 
+ namespace std _GLIBCXX_VISIBILITY(default)
+ {
+@@ -471,8 +473,13 @@
+ 	    __throw_ios_failure(__N("basic_filebuf::underflow "
+ 				"invalid byte sequence in file"));
+ 	  else
++#ifdef UNDER_CE
++	    __throw_ios_failure(__N("basic_filebuf::underflow "
++				"error reading the file"));
++#else
+ 	    __throw_ios_failure(__N("basic_filebuf::underflow "
+ 				"error reading the file"), errno);
++#endif /* !UNDER_CE */
+ 	}
+       return __ret;
+     }
+@@ -717,8 +724,13 @@
+ 	    {
+ 	      __len = _M_file.xsgetn(reinterpret_cast<char*>(__s), __n);
+ 	      if (__len == -1)
++#ifdef UNDER_CE
++		__throw_ios_failure(__N("basic_filebuf::xsgetn "
++					"error reading the file"));
++#else
+ 		__throw_ios_failure(__N("basic_filebuf::xsgetn "
+ 					"error reading the file"), errno);
++#endif /* !UNDER_CE */
+ 	      if (__len == 0)
+ 		break;
+  
+--- a/libstdc++-v3/include/bits/std_thread.h
++++ b/libstdc++-v3/include/bits/std_thread.h
+@@ -45,7 +45,9 @@
+ #ifdef _GLIBCXX_HAS_GTHREADS
+ # include <bits/gthr.h>
+ #else
+-# include <errno.h>
++# ifndef UNDER_CE
++#  include <errno.h>
++# endif
+ # include <bits/functexcept.h>
+ #endif
+ 
+@@ -296,8 +298,13 @@
+   };
+ 
+ #ifndef _GLIBCXX_HAS_GTHREADS
++#ifdef UNDER_CE
++  inline void thread::join() { std::__throw_system_error(-1); }
++  inline void thread::detach() { std::__throw_system_error(-1); }
++#else
+   inline void thread::join() { std::__throw_system_error(EINVAL); }
+   inline void thread::detach() { std::__throw_system_error(EINVAL); }
++#endif
+   inline unsigned int thread::hardware_concurrency() noexcept { return 0; }
+ #endif
+ 
+--- a/libstdc++-v3/include/bits/unique_lock.h
++++ b/libstdc++-v3/include/bits/unique_lock.h
+@@ -132,11 +132,13 @@
+       void
+       lock()
+       {
++#ifndef UNDER_CE
+ 	if (!_M_device)
+ 	  __throw_system_error(int(errc::operation_not_permitted));
+ 	else if (_M_owns)
+ 	  __throw_system_error(int(errc::resource_deadlock_would_occur));
+ 	else
++#endif /* !UNDER_CE */
+ 	  {
+ 	    _M_device->lock();
+ 	    _M_owns = true;
+@@ -146,11 +148,13 @@
+       bool
+       try_lock()
+       {
++#ifndef UNDER_CE
+ 	if (!_M_device)
+ 	  __throw_system_error(int(errc::operation_not_permitted));
+ 	else if (_M_owns)
+ 	  __throw_system_error(int(errc::resource_deadlock_would_occur));
+ 	else
++#endif /* !UNDER_CE */
+ 	  {
+ 	    _M_owns = _M_device->try_lock();
+ 	    return _M_owns;
+@@ -161,11 +165,13 @@
+ 	bool
+ 	try_lock_until(const chrono::time_point<_Clock, _Duration>& __atime)
+ 	{
++#ifndef UNDER_CE
+ 	  if (!_M_device)
+ 	    __throw_system_error(int(errc::operation_not_permitted));
+ 	  else if (_M_owns)
+ 	    __throw_system_error(int(errc::resource_deadlock_would_occur));
+ 	  else
++#endif /* !UNDER_CE */
+ 	    {
+ 	      _M_owns = _M_device->try_lock_until(__atime);
+ 	      return _M_owns;
+@@ -176,11 +182,13 @@
+ 	bool
+ 	try_lock_for(const chrono::duration<_Rep, _Period>& __rtime)
+ 	{
++#ifndef UNDER_CE
+ 	  if (!_M_device)
+ 	    __throw_system_error(int(errc::operation_not_permitted));
+ 	  else if (_M_owns)
+ 	    __throw_system_error(int(errc::resource_deadlock_would_occur));
+ 	  else
++#endif /* !UNDER_CE */
+ 	    {
+ 	      _M_owns = _M_device->try_lock_for(__rtime);
+ 	      return _M_owns;
+@@ -190,9 +198,11 @@
+       void
+       unlock()
+       {
++#ifndef UNDER_CE
+ 	if (!_M_owns)
+ 	  __throw_system_error(int(errc::operation_not_permitted));
+ 	else if (_M_device)
++#endif /* !UNDER_CE */
+ 	  {
+ 	    _M_device->unlock();
+ 	    _M_owns = false;
+--- a/libstdc++-v3/include/c/clocale
++++ b/libstdc++-v3/include/c/clocale
+@@ -31,6 +31,8 @@
+ 
+ #pragma GCC system_header
+ 
++#ifndef UNDER_CE
+ #include_next <locale.h>
++#endif
+ 
+ #endif
+--- a/libstdc++-v3/include/c_compatibility/stdlib.h
++++ b/libstdc++-v3/include/c_compatibility/stdlib.h
+@@ -59,14 +59,18 @@
+ using std::calloc;
+ using std::div;
+ using std::free;
++#ifndef UNDER_CE
+ using std::getenv;
++#endif
+ using std::labs;
+ using std::ldiv;
+ using std::malloc;
+ #ifdef _GLIBCXX_HAVE_MBSTATE_T
++#ifndef UNDER_CE
+ using std::mblen;
+ using std::mbstowcs;
+ using std::mbtowc;
++#endif
+ #endif // _GLIBCXX_HAVE_MBSTATE_T
+ using std::qsort;
+ using std::rand;
+@@ -75,10 +79,14 @@
+ using std::strtod;
+ using std::strtol;
+ using std::strtoul;
++#ifndef UNDER_CE
+ using std::system;
++#endif
+ #ifdef _GLIBCXX_USE_WCHAR_T
++#ifndef UNDER_CE
+ using std::wcstombs;
+ using std::wctomb;
++#endif
+ #endif // _GLIBCXX_USE_WCHAR_T
+ #endif
+ 
+--- a/libstdc++-v3/include/c_global/clocale
++++ b/libstdc++-v3/include/c_global/clocale
+@@ -39,7 +39,9 @@
+ #pragma GCC system_header
+ 
+ #include <bits/c++config.h>
++#ifndef UNDER_CE
+ #include <locale.h>
++#endif
+ 
+ #ifndef _GLIBCXX_CLOCALE
+ #define _GLIBCXX_CLOCALE 1
+@@ -50,9 +52,11 @@
+ 
+ namespace std
+ {
++#ifndef UNDER_CE
+   using ::lconv;
+   using ::setlocale;
+   using ::localeconv;
++#endif
+ } // namespace std
+ 
+ #endif
+--- a/libstdc++-v3/include/c_global/cstdio
++++ b/libstdc++-v3/include/c_global/cstdio
+@@ -128,15 +128,23 @@
+   using ::putc;
+   using ::putchar;
+   using ::puts;
++#ifndef UNDER_CE
+   using ::remove;
++#endif
+   using ::rename;
++#ifndef UNDER_CE
+   using ::rewind;
++#endif
+   using ::scanf;
++#ifndef UNDER_CE
+   using ::setbuf;
++#endif
+   using ::setvbuf;
+   using ::sprintf;
+   using ::sscanf;
++#ifndef UNDER_CE
+   using ::tmpfile;
++#endif
+ #if _GLIBCXX_USE_TMPNAM
+   using ::tmpnam;
+ #endif
+--- a/libstdc++-v3/include/c_global/cstdlib
++++ b/libstdc++-v3/include/c_global/cstdlib
+@@ -145,14 +145,20 @@
+   using ::div;
+   using ::exit;
+   using ::free;
++#ifdef UNDER_CE
++  static inline char *getenv(const char *) { return 0; }
++#else
+   using ::getenv;
++#endif
+   using ::labs;
+   using ::ldiv;
+   using ::malloc;
+ #ifdef _GLIBCXX_HAVE_MBSTATE_T
++#ifndef UNDER_CE
+   using ::mblen;
+   using ::mbstowcs;
+   using ::mbtowc;
++#endif
+ #endif // _GLIBCXX_HAVE_MBSTATE_T
+   using ::qsort;
+ #if __cplusplus >= 201103L
+@@ -166,10 +172,14 @@
+   using ::strtod;
+   using ::strtol;
+   using ::strtoul;
++#ifndef UNDER_CE
+   using ::system;
++#endif
+ #ifdef _GLIBCXX_USE_WCHAR_T
++#ifndef UNDER_CE
+   using ::wcstombs;
+   using ::wctomb;
++#endif
+ #endif // _GLIBCXX_USE_WCHAR_T
+ 
+ #ifndef __CORRECT_ISO_CPP_STDLIB_H_PROTO
+--- a/libstdc++-v3/include/c_global/cstring
++++ b/libstdc++-v3/include/c_global/cstring
+@@ -81,17 +81,23 @@
+   using ::memset;
+   using ::strcat;
+   using ::strcmp;
++#ifndef UNDER_CE
+   using ::strcoll;
++#endif
+   using ::strcpy;
+   using ::strcspn;
++#ifndef UNDER_CE
+   using ::strerror;
++#endif
+   using ::strlen;
+   using ::strncat;
+   using ::strncmp;
+   using ::strncpy;
+   using ::strspn;
+   using ::strtok;
++#ifndef UNDER_CE
+   using ::strxfrm;
++#endif
+   using ::strchr;
+   using ::strpbrk;
+   using ::strrchr;
+--- a/libstdc++-v3/include/c_global/ctime
++++ b/libstdc++-v3/include/c_global/ctime
+@@ -61,7 +61,14 @@
+   using ::time_t;
+   using ::tm;
+ 
++#ifdef UNDER_CE
++static inline clock_t clock() {
++	return -1;
++}
++#else
+   using ::clock;
++#endif
++
+   using ::difftime;
+   using ::mktime;
+   using ::time;
+--- a/libstdc++-v3/include/c_global/cwchar
++++ b/libstdc++-v3/include/c_global/cwchar
+@@ -178,7 +178,9 @@
+   using ::wcrtomb;
+   using ::wcscat;
+   using ::wcscmp;
++#ifndef UNDER_CE
+   using ::wcscoll;
++#endif
+   using ::wcscpy;
+   using ::wcscspn;
+   using ::wcsftime;
+@@ -195,7 +197,9 @@
+   using ::wcstok;
+   using ::wcstol;
+   using ::wcstoul;
++#ifndef UNDER_CE
+   using ::wcsxfrm;
++#endif
+   using ::wctob;
+   using ::wmemcmp;
+   using ::wmemcpy;
+--- a/libstdc++-v3/include/c_std/clocale
++++ b/libstdc++-v3/include/c_std/clocale
+@@ -42,7 +42,9 @@
+ #pragma GCC system_header
+ 
+ #include <bits/c++config.h>
++#ifndef UNDER_CE
+ #include <locale.h>
++#endif
+ 
+ // Get rid of those macros defined in <locale.h> in lieu of real functions.
+ #undef setlocale
+--- a/libstdc++-v3/include/ext/string_conversions.h
++++ b/libstdc++-v3/include/ext/string_conversions.h
+@@ -41,7 +41,9 @@
+ #include <cstdlib>
+ #include <cwchar>
+ #include <cstdio>
++#ifndef UNDER_CE
+ #include <cerrno>
++#endif
+ 
+ namespace __gnu_cxx _GLIBCXX_VISIBILITY(default)
+ {
+@@ -59,11 +61,13 @@
+ 
+       _CharT* __endptr;
+ 
++#ifndef UNDER_CE
+       struct _Save_errno {
+ 	_Save_errno() : _M_errno(errno) { errno = 0; }
+ 	~_Save_errno() { if (errno == 0) errno = _M_errno; }
+ 	int _M_errno;
+       } const __save_errno;
++#endif
+ 
+       struct _Range_chk {
+ 	  static bool
+@@ -81,9 +85,11 @@
+ 
+       if (__endptr == __str)
+ 	std::__throw_invalid_argument(__name);
++#ifndef UNDER_CE
+       else if (errno == ERANGE
+ 	  || _Range_chk::_S_chk(__tmp, std::is_same<_Ret, int>{}))
+ 	std::__throw_out_of_range(__name);
++#endif
+       else
+ 	__ret = __tmp;
+ 
+--- a/libstdc++-v3/include/precompiled/stdc++.h
++++ b/libstdc++-v3/include/precompiled/stdc++.h
+@@ -33,14 +33,18 @@
+ #include <cassert>
+ #endif
+ #include <cctype>
++#ifndef UNDER_CE
+ #include <cerrno>
++#endif
+ #include <cfloat>
+ #include <ciso646>
+ #include <climits>
+ #include <clocale>
+ #include <cmath>
+ #include <csetjmp>
++#ifndef UNDER_CE
+ #include <csignal>
++#endif
+ #include <cstdarg>
+ #include <cstddef>
+ #include <cstdio>
+--- a/libstdc++-v3/include/std/iomanip
++++ b/libstdc++-v3/include/std/iomanip
+@@ -337,6 +337,7 @@
+       return __os;
+     }
+ 
++#ifndef UNDER_CE
+   template<typename _CharT>
+     struct _Put_time
+     {
+@@ -445,6 +446,7 @@
+         }
+       return __is;
+     }
++#endif
+ 
+ #if __cplusplus >= 201402L
+ 
+--- a/libstdc++-v3/include/std/mutex
++++ b/libstdc++-v3/include/std/mutex
+@@ -963,7 +963,11 @@
+     else if (_M_passive()) // Caller should have checked this already.
+       return false;
+     else
++#ifdef UNDER_CE
++      __throw_system_error(-1); /* no EDEADLK on WinCE */
++#else
+       __throw_system_error(EDEADLK);
++#endif
+   }
+ 
+   inline void
+--- a/libstdc++-v3/include/std/shared_mutex
++++ b/libstdc++-v3/include/std/shared_mutex
+@@ -166,12 +166,14 @@
+     __shared_mutex_pthread()
+     {
+       int __ret = __glibcxx_rwlock_init(&_M_rwlock);
++#ifndef UNDER_CE
+       if (__ret == ENOMEM)
+ 	__throw_bad_alloc();
+       else if (__ret == EAGAIN)
+ 	__throw_system_error(int(errc::resource_unavailable_try_again));
+       else if (__ret == EPERM)
+ 	__throw_system_error(int(errc::operation_not_permitted));
++#endif /* !UNDER_CE */
+       // Errors not handled: EBUSY, EINVAL
+       __glibcxx_assert(__ret == 0);
+     }
+@@ -800,8 +802,10 @@
+       void
+       unlock()
+       {
++#ifndef UNDER_CE
+ 	if (!_M_owns)
+ 	  __throw_system_error(int(errc::operation_not_permitted));
++#endif /* !UNDER_CE */
+ 	_M_pm->unlock_shared();
+ 	_M_owns = false;
+       }
+@@ -834,10 +838,12 @@
+       void
+       _M_lockable() const
+       {
++#ifndef UNDER_CE
+ 	if (_M_pm == nullptr)
+ 	  __throw_system_error(int(errc::operation_not_permitted));
+ 	if (_M_owns)
+ 	  __throw_system_error(int(errc::resource_deadlock_would_occur));
++#endif /* !UNDER_CE */
+       }
+ 
+       mutex_type*	_M_pm;
+--- a/libstdc++-v3/src/c++11/compatibility-atomic-c++0x.cc
++++ b/libstdc++-v3/src/c++11/compatibility-atomic-c++0x.cc
+@@ -24,7 +24,9 @@
+ 
+ #include "gstdint.h"
+ #include <atomic>
++#if defined(_GLIBCXX_HAS_GTHREADS) && defined(_GLIBCXX_USE_C99_STDINT_TR1)
+ #include <mutex>
++#endif
+ 
+ // XXX GLIBCXX_ABI Deprecated
+ // gcc-4.7.0
+--- a/libstdc++-v3/src/c++11/compatibility-c++0x.cc
++++ b/libstdc++-v3/src/c++11/compatibility-c++0x.cc
+@@ -153,6 +153,7 @@
+     virtual string
+     message(int) const = 0;
+ 
++#ifndef UNDER_CE
+     virtual error_condition
+     default_error_condition(int __i) const noexcept;
+ 
+@@ -161,6 +162,7 @@
+ 
+     virtual bool
+     equivalent(const error_code& __code, int __i) const noexcept;
++#endif
+ 
+     bool
+     operator<(const error_category& __other) const noexcept
+@@ -181,6 +183,7 @@
+ 
+   error_category::~error_category() noexcept = default;
+ 
++#ifndef UNDER_CE
+   namespace
+   {
+     using std::string;
+@@ -255,6 +258,7 @@
+       return __code.value() == __i;
+     return false;
+   }
++#endif
+ 
+ _GLIBCXX_END_NAMESPACE_VERSION
+ }
+--- a/libstdc++-v3/src/c++11/compatibility-chrono.cc
++++ b/libstdc++-v3/src/c++11/compatibility-chrono.cc
+@@ -22,6 +22,7 @@
+ // see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+ // <http://www.gnu.org/licenses/>.
+ 
++#ifndef UNDER_CE
+ #include <bits/c++config.h>
+ 
+ #if _GLIBCXX_INLINE_VERSION
+@@ -94,3 +95,4 @@
+ } // namespace std
+ 
+ #endif // _GLIBCXX_USE_C99_STDINT_TR1
++#endif
+--- a/libstdc++-v3/src/c++11/cow-stdexcept.cc
++++ b/libstdc++-v3/src/c++11/cow-stdexcept.cc
+@@ -197,6 +197,7 @@
+ // are not defined by us.  Without such support, the exceptions will not be
+ // declared transaction-safe, so we just don't provide transactional clones
+ // in this case.
++#ifndef UNDER_CE
+ #if _GLIBCXX_USE_WEAK_REF
+ #ifdef _GLIBCXX_USE_C99_STDINT_TR1
+ 
+@@ -459,3 +460,4 @@
+ 
+ #endif  // _GLIBCXX_USE_C99_STDINT_TR1
+ #endif  // _GLIBCXX_USE_WEAK_REF
++#endif /* UNDER_CE */
+--- a/libstdc++-v3/src/c++11/random.cc
++++ b/libstdc++-v3/src/c++11/random.cc
+@@ -41,7 +41,9 @@
+ # define USE_DARN 1
+ #endif
+ 
++#ifndef UNDER_CE
+ #include <cerrno>
++#endif
+ #include <cstdio>
+ #include <cctype> // For std::isdigit.
+ 
+@@ -581,7 +583,11 @@
+ 	    n -= e;
+ 	    p = static_cast<char*>(p) + e;
+ 	  }
+-	else if (e != -1 || errno != EINTR)
++	else if (e != -1
++#ifndef UNDER_CE
++		 || errno != EINTR
++#endif
++		 )
+ 	  __throw_runtime_error(__N("random_device could not be read"));
+       }
+     while (n > 0);
+--- a/libstdc++-v3/src/c++11/system_error.cc
++++ b/libstdc++-v3/src/c++11/system_error.cc
+@@ -29,7 +29,9 @@
+ #include <system_error>
+ #include <bits/functexcept.h>
+ #include <limits>
++#ifndef UNDER_CE
+ #include <errno.h>
++#endif
+ #undef __sso_string
+ 
+ #if defined(_WIN32) && !defined(__CYGWIN__)
+@@ -69,7 +71,12 @@
+     {
+       // XXX locale issues: how does one get or set loc.
+       // _GLIBCXX_HAVE_STRERROR_L, strerror_l(i, cloc)
++#ifdef UNDER_CE
++      (void)i;
++      return string("unknown system error");
++#else
+       return string(strerror(i));
++#endif
+     }
+ 
+     // Override this to avoid a virtual call to default_error_condition(i).
+@@ -90,7 +97,10 @@
+     string
+     message(int i) const final
+     {
+-#if defined(_WIN32) && !defined(__CYGWIN__)
++#ifdef UNDER_CE
++      (void)i;
++      return string("unknown system error");
++#elif defined(_WIN32) && !defined(__CYGWIN__)
+       char* buf = nullptr;
+       auto len
+ 	= FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM
+@@ -126,7 +136,9 @@
+       // and system category otherwise.
+       switch (ev)
+       {
+-#if defined(_WIN32) && !defined(__CYGWIN__)
++#if defined(UNDER_CE)
++      /* no errno values on Windows CE */
++#elif defined(_WIN32) && !defined(__CYGWIN__)
+       case 0:
+ 	return {0, generic_category_instance.obj};
+ 	// Convert Windows error code into a corresponding POSIX errno value.
+--- a/libstdc++-v3/src/c++11/thread.cc
++++ b/libstdc++-v3/src/c++11/thread.cc
+@@ -27,7 +27,9 @@
+ #include <memory> // include this first so <thread> can use shared_ptr
+ #include <thread>
+ #include <system_error>
++#ifndef UNDER_CE
+ #include <cerrno>
++#endif
+ #include <cxxabi_forced.h>
+ 
+ #ifndef _GLIBCXX_USE_NANOSLEEP
+--- a/libstdc++-v3/src/c++17/fast_float/fast_float.h
++++ b/libstdc++-v3/src/c++17/fast_float/fast_float.h
+@@ -120,7 +120,8 @@
+   #endif
+ #endif
+ 
+-#if ((defined(_WIN32) || defined(_WIN64)) && !defined(__clang__))
++#if ((defined(_WIN32) || defined(_WIN64)) && !defined(__clang__) \
++     && !defined(UNDER_CE))
+ #include <intrin.h>
+ #endif
+ 
+--- a/libstdc++-v3/src/c++17/floating_from_chars.cc
++++ b/libstdc++-v3/src/c++17/floating_from_chars.cc
+@@ -44,7 +44,9 @@
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstring>
++#ifndef UNDER_CE
+ #include <locale.h>
++#endif
+ #include <bits/functexcept.h>
+ #if _GLIBCXX_HAVE_XLOCALE_H
+ # include <xlocale.h>
+--- a/libstdc++-v3/src/c++17/fs_dir.cc
++++ b/libstdc++-v3/src/c++17/fs_dir.cc
+@@ -1,3 +1,4 @@
++#ifndef UNDER_CE
+ // Class filesystem::directory_entry etc. -*- C++ -*-
+ 
+ // Copyright (C) 2014-2022 Free Software Foundation, Inc.
+@@ -31,7 +32,9 @@
+ #include <utility>
+ #include <stack>
+ #include <string.h>
++#ifndef UNDER_CE
+ #include <errno.h>
++#endif /* !UNDER_CE */
+ #define _GLIBCXX_BEGIN_NAMESPACE_FILESYSTEM namespace filesystem {
+ #define _GLIBCXX_END_NAMESPACE_FILESYSTEM }
+ #include "../filesystem/dir-common.h"
+@@ -560,3 +563,4 @@
+ 
+   return *this;
+ }
++#endif /* !UNDER_CE */
+--- a/libstdc++-v3/src/c++17/fs_ops.cc
++++ b/libstdc++-v3/src/c++17/fs_ops.cc
+@@ -1,3 +1,4 @@
++#ifndef UNDER_CE
+ // Filesystem operations -*- C++ -*-
+ 
+ // Copyright (C) 2014-2022 Free Software Foundation, Inc.
+@@ -39,7 +40,9 @@
+ #include <stack>
+ #include <stdlib.h>
+ #include <stdio.h>
++#ifndef UNDER_CE
+ #include <errno.h>
++#endif /* !UNDER_CE */
+ #include <limits.h>  // PATH_MAX
+ #ifdef _GLIBCXX_HAVE_FCNTL_H
+ # include <fcntl.h>  // AT_FDCWD, AT_SYMLINK_NOFOLLOW
+@@ -185,11 +188,13 @@
+       ec.clear();
+       return result;
+     }
++#ifndef UNDER_CE
+   if (errno != ENAMETOOLONG)
+     {
+       ec.assign(errno, std::generic_category());
+       return result;
+     }
++#endif /* !UNDER_CE */
+ #endif
+ 
+   if (!exists(pa, ec))
+@@ -331,18 +336,22 @@
+       ? posix::lstat(from.c_str(), &from_st)
+       : posix::stat(from.c_str(), &from_st))
+     {
++#ifndef UNDER_CE
+       ec.assign(errno, std::generic_category());
++#endif /* !UNDER_CE */
+       return;
+     }
+   if (use_lstat
+       ? posix::lstat(to.c_str(), &to_st)
+       : posix::stat(to.c_str(), &to_st))
+     {
++#ifndef UNDER_CE
+       if (!is_not_found_errno(errno))
+ 	{
+ 	  ec.assign(errno, std::generic_category());
+ 	  return;
+ 	}
++#endif /* !UNDER_CE */
+       t = file_status{file_type::not_found};
+     }
+   else
+@@ -581,9 +590,11 @@
+     posix::mode_t mode = static_cast<std::underlying_type_t<fs::perms>>(perm);
+     if (posix::mkdir(p.c_str(), mode))
+       {
++#ifndef UNDER_CE
+ 	const int err = errno;
+ 	if (err != EEXIST || !is_directory(p, ec))
+ 	  ec.assign(err, std::generic_category());
++#endif /* !UNDER_CE */
+       }
+     else
+       {
+@@ -634,7 +645,9 @@
+   stat_type st;
+   if (posix::stat(attributes.c_str(), &st))
+     {
++#ifndef UNDER_CE
+       ec.assign(errno, std::generic_category());
++#endif /* !UNDER_CE */
+       return false;
+     }
+   return create_dir(p, static_cast<perms>(st.st_mode), ec);
+@@ -1687,3 +1700,4 @@
+     }
+   return result;
+ }
++#endif /* !UNDER_CE */
+--- a/libstdc++-v3/src/c++17/fs_path.cc
++++ b/libstdc++-v3/src/c++17/fs_path.cc
+@@ -1,3 +1,4 @@
++#ifndef UNDER_CE
+ // Class filesystem::path -*- C++ -*-
+ 
+ // Copyright (C) 2014-2022 Free Software Foundation, Inc.
+@@ -2060,3 +2061,4 @@
+ const char*
+ fs::filesystem_error::what() const noexcept
+ { return _M_impl->what.c_str(); }
++#endif /* !UNDER_CE */
+--- a/libstdc++-v3/src/c++98/locale.cc
++++ b/libstdc++-v3/src/c++98/locale.cc
+@@ -156,6 +156,7 @@
+   locale::_S_normalize_category(category __cat)
+   {
+     int __ret = 0;
++#ifndef UNDER_CE
+     if (__cat == none || ((__cat & all) && !(__cat & ~all)))
+       __ret = __cat;
+     else
+@@ -191,6 +192,7 @@
+ 				  "category not found"));
+ 	  }
+       }
++#endif
+     return __ret;
+   }
+ 
+--- a/libstdc++-v3/src/c++98/locale_init.cc
++++ b/libstdc++-v3/src/c++98/locale_init.cc
+@@ -299,9 +299,11 @@
+       if (__other._M_impl != _S_classic)
+ 	__other._M_impl->_M_add_reference();
+       _S_global = __other._M_impl;
++#ifndef UNDER_CE
+       const string __other_name = __other.name();
+       if (__other_name != "*")
+ 	setlocale(LC_ALL, __other_name.c_str());
++#endif
+     }
+ 
+     // Reference count sanity check: one reference removed for the
+--- a/libstdc++-v3/src/c++98/localename.cc
++++ b/libstdc++-v3/src/c++98/localename.cc
+@@ -47,6 +47,9 @@
+ 	  _M_impl = new _Impl(__s, 1);
+ 	else
+ 	  {
++#ifdef UNDER_CE
++	    (_M_impl = _S_classic)->_M_add_reference();
++#else
+ 	    // Get it from the environment.
+ 	    char* __env = std::getenv("LC_ALL");
+ 	    // If LC_ALL is set we are done.
+@@ -139,6 +142,7 @@
+ 		else
+ 		  _M_impl = new _Impl(__lang.c_str(), 1);
+ 	      }
++#endif
+ 	  }
+       }
+     else
+--- a/libstdc++-v3/src/c++98/math_stubs_float.cc
++++ b/libstdc++-v3/src/c++98/math_stubs_float.cc
+@@ -24,6 +24,14 @@
+ 
+ #include <cmath>
+ 
++#ifdef UNDER_CE
++#define _GLIBCXX_HAVE_COSHF
++#define _GLIBCXX_HAVE_SINHF
++#define _GLIBCXX_HAVE_TANHF
++#define _GLIBCXX_HAVE_EXPF
++#define _GLIBCXX_HAVE_LDEXPF
++#endif
++
+ // For targets which do not have support for float versions,
+ // we use the following crude approximations. We keep saying that we'll do
+ // better later, but never do.
+--- a/libstdc++-v3/src/filesystem/dir-common.h
++++ b/libstdc++-v3/src/filesystem/dir-common.h
+@@ -27,7 +27,9 @@
+ 
+ #include <stdint.h>  // uint32_t
+ #include <string.h>  // strcmp
++#ifndef UNDER_CE
+ #include <errno.h>
++#endif /* !UNDER_CE */
+ #if _GLIBCXX_FILESYSTEM_IS_WINDOWS
+ #include <wchar.h>  // wcscmp
+ #endif
+@@ -81,6 +83,10 @@
+ inline bool
+ is_permission_denied_error(int e)
+ {
++#ifdef UNDER_CE
++  (void)e;
++  return false;
++#else
+   if (e == EACCES)
+     return true;
+ #ifdef __APPLE__
+@@ -88,6 +94,7 @@
+     return true;
+ #endif
+   return false;
++#endif /* !UNDER_CE */
+ }
+ 
+ struct _Dir_base
+@@ -143,10 +150,15 @@
+   {
+     if (dirp)
+       ec.clear();
++#ifdef UNDER_CE
++    else
++      ec.assign(-1, std::generic_category());
++#else
+     else if (is_permission_denied_error(errno) && skip_permission_denied)
+       ec.clear();
+     else
+       ec.assign(errno, std::generic_category());
++#endif /* !UNDER_CE */
+   }
+ 
+   _Dir_base(_Dir_base&& d) : dirp(std::exchange(d.dirp, nullptr)) { }
+@@ -160,10 +172,16 @@
+   {
+     ec.clear();
+ 
++#ifdef UNDER_CE
++    const int err = -1;
++#else
+     int err = std::exchange(errno, 0);
++#endif /* !UNDER_CE */
+     const posix::dirent* entp = posix::readdir(dirp);
++#ifndef UNDER_CE
+     // std::swap cannot be used with Bionic's errno
+     err = std::exchange(errno, err);
++#endif /* !UNDER_CE */
+ 
+     if (entp)
+       {
+@@ -174,8 +192,10 @@
+       }
+     else if (err)
+       {
++#ifndef UNDER_CE
+ 	if (err == EACCES && skip_permission_denied)
+ 	  return nullptr;
++#endif /* !UNDER_CE */
+ 	ec.assign(err, std::generic_category());
+ 	return nullptr;
+       }
+--- a/libstdc++-v3/src/filesystem/dir.cc
++++ b/libstdc++-v3/src/filesystem/dir.cc
+@@ -1,3 +1,4 @@
++#ifndef UNDER_CE
+ // Class filesystem::directory_entry etc. -*- C++ -*-
+ 
+ // Copyright (C) 2014-2022 Free Software Foundation, Inc.
+@@ -361,3 +362,4 @@
+ 	  : "non-dereferenceable recursive directory iterator cannot pop",
+ 	  ec));
+ }
++#endif /* !UNDER_CE */
+--- a/libstdc++-v3/src/filesystem/ops-common.h
++++ b/libstdc++-v3/src/filesystem/ops-common.h
+@@ -116,6 +116,7 @@
+ 
+   typedef struct ::__stat64 stat_type;
+ 
++#ifndef UNDER_CE
+   inline int stat(const wchar_t* path, stat_type* buffer)
+   { return ::_wstat64(path, buffer); }
+ 
+@@ -175,6 +176,7 @@
+     ::_set_errno(err);
+     return ret;
+   }
++#endif /* !UNDER_CE */
+   using char_type = wchar_t;
+ #elif defined _GLIBCXX_HAVE_UNISTD_H && ! defined __AVR__
+   using ::open;
+@@ -247,11 +249,13 @@
+       return (obj & bits) != Bitmask::none;
+     }
+ 
++#ifndef UNDER_CE
+   inline bool
+   is_not_found_errno(int err) noexcept
+   {
+     return err == ENOENT || err == ENOTDIR;
+   }
++#endif /* !UNDER_CE */
+ 
+ #ifdef _GLIBCXX_HAVE_SYS_STAT_H
+   using __gnu_posix::stat_type;
+@@ -386,12 +390,17 @@
+       {
+ 	if (posix::stat(to, &st1))
+ 	  {
++#ifdef UNDER_CE
++            ec.assign(-1, std::generic_category());
++            return false;
++#else
+ 	    const int err = errno;
+ 	    if (!fs::is_not_found_errno(err))
+ 	      {
+ 		ec.assign(err, std::generic_category());
+ 		return false;
+ 	      }
++#endif /* !UNDER_CE */
+ 	  }
+ 	else
+ 	  to_st = &st1;
+@@ -408,7 +417,11 @@
+       {
+ 	if (posix::stat(from, &st2))
+ 	  {
++#ifdef UNDER_CE
++	    ec.assign(-1, std::generic_category());
++#else
+ 	    ec.assign(errno, std::generic_category());
++#endif /* !UNDER_CE */
+ 	    return false;
+ 	  }
+ 	else
+--- a/libstdc++-v3/src/filesystem/ops.cc
++++ b/libstdc++-v3/src/filesystem/ops.cc
+@@ -1,3 +1,4 @@
++#ifndef UNDER_CE
+ // Filesystem TS operations -*- C++ -*-
+ 
+ // Copyright (C) 2014-2022 Free Software Foundation, Inc.
+@@ -1352,3 +1353,4 @@
+     }
+   return p;
+ }
++#endif /* !UNDER_CE */
+--- /dev/null
++++ b/gcc/config/arm/coff.h
+@@ -0,0 +1,79 @@
++/* Definitions of target machine for GNU compiler.
++   For ARM with COFF object format.
++   Copyright (C) 1995-2015 Free Software Foundation, Inc.
++   Contributed by Doug Evans (devans@cygnus.com).
++   
++   This file is part of GCC.
++
++   GCC is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published
++   by the Free Software Foundation; either version 3, or (at your
++   option) any later version.
++
++   GCC is distributed in the hope that it will be useful, but WITHOUT
++   ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++   or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
++   License for more details.
++
++   You should have received a copy of the GNU General Public License
++   along with GCC; see the file COPYING3.  If not see
++   <http://www.gnu.org/licenses/>.  */
++
++/* Note - it is important that this definition matches the one in tcoff.h.  */
++#undef  USER_LABEL_PREFIX
++#define USER_LABEL_PREFIX "_"
++
++
++/* Run-time Target Specification.  */
++#undef  TARGET_DEFAULT_FLOAT_ABI
++#define TARGET_DEFAULT_FLOAT_ABI ARM_FLOAT_ABI_SOFT
++
++#undef  TARGET_DEFAULT
++#define TARGET_DEFAULT (MASK_APCS_FRAME)
++
++#ifndef MULTILIB_DEFAULTS
++#define MULTILIB_DEFAULTS \
++  { "marm", "mlittle-endian", "mfloat-abi=soft", "mno-thumb-interwork" }
++#endif
++
++#define PREFERRED_DEBUGGING_TYPE DBX_DEBUG
++
++
++#define TARGET_ASM_FILE_START_APP_OFF true
++
++/* Switch into a generic section.  */
++#define TARGET_ASM_NAMED_SECTION  default_coff_asm_named_section
++
++/* Support the ctors/dtors and other sections.  */
++
++#undef INIT_SECTION_ASM_OP
++
++/* Define this macro if jump tables (for `tablejump' insns) should be
++   output in the text section, along with the assembler instructions.
++   Otherwise, the readonly data section is used.  */
++/* We put ARM and Thumb-2 jump tables in the text section, because it makes
++   the code more efficient, but for Thumb-1 it's better to put them out of
++   band unless we are generating compressed tables.  */
++#define JUMP_TABLES_IN_TEXT_SECTION					\
++   (TARGET_32BIT || (TARGET_THUMB && (optimize_size || flag_pic)))
++
++#undef  READONLY_DATA_SECTION_ASM_OP
++#define READONLY_DATA_SECTION_ASM_OP	"\t.section .rdata"
++#undef  CTORS_SECTION_ASM_OP
++#define CTORS_SECTION_ASM_OP	"\t.section .ctors,\"x\""
++#undef  DTORS_SECTION_ASM_OP
++#define DTORS_SECTION_ASM_OP	"\t.section .dtors,\"x\""
++
++/* Support the ctors/dtors sections for g++.  */
++
++/* __CTOR_LIST__ and __DTOR_LIST__ must be defined by the linker script.  */
++#define CTOR_LISTS_DEFINED_EXTERNALLY
++
++#undef DO_GLOBAL_CTORS_BODY
++#undef DO_GLOBAL_DTORS_BODY
++
++/* The ARM development system defines __main.  */
++#define NAME__MAIN  "__gccmain"
++#define SYMBOL__MAIN __gccmain
++
++#define SUPPORTS_INIT_PRIORITY 0
+--- /dev/null
++++ b/gcc/config/arm/cygming.opt
+@@ -0,0 +1,43 @@
++; Cygwin- and MinGW-specific options.
++
++; Copyright (C) 2005 Free Software Foundation, Inc.
++;
++; This file is part of GCC.
++;
++; GCC is free software; you can redistribute it and/or modify it under
++; the terms of the GNU General Public License as published by the Free
++; Software Foundation; either version 2, or (at your option) any later
++; version.
++;
++; GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++; WARRANTY; without even the implied warranty of MERCHANTABILITY or
++; FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++; for more details.
++;
++; You should have received a copy of the GNU General Public License
++; along with GCC; see the file COPYING.  If not, write to the Free
++; Software Foundation, 51 Franklin Street, Fifth Floor, Boston, MA
++; 02110-1301, USA.
++
++mcygwin
++Target
++Use the Cygwin interface
++
++; ### TODO make this work.
++; mnop-fun-dllimport
++; Target Report Var(TARGET_NOP_FUN_DLLIMPORT)
++; Ignore dllimport for functions
++
++mthreads
++Target RejectNegative
++Use Mingw-specific thread support
++
++mwin32
++Target
++Set Windows defines
++
++fwritable-relocated-rdata
++Common Var(flag_writable_rel_rdata) Init(0)
++Put relocated read-only data into .data section.
++
++; Retain blank line above
+--- /dev/null
++++ b/gcc/config/arm/mingw-stdint.h
+@@ -0,0 +1,50 @@
++/* Definitions for <stdint.h> types on systems using mingw.
++   Copyright (C) 2009-2016 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 3, or (at your option)
++any later version.
++
++GCC is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#define SIG_ATOMIC_TYPE "int"
++
++#define INT8_TYPE "signed char"
++#define INT16_TYPE "short int"
++#define INT32_TYPE "int"
++#define INT64_TYPE "long long int"
++#define UINT8_TYPE "unsigned char"
++#define UINT16_TYPE "short unsigned int"
++#define UINT32_TYPE "unsigned int"
++#define UINT64_TYPE "long long unsigned int"
++
++#define INT_LEAST8_TYPE "signed char"
++#define INT_LEAST16_TYPE "short int"
++#define INT_LEAST32_TYPE "int"
++#define INT_LEAST64_TYPE "long long int"
++#define UINT_LEAST8_TYPE "unsigned char"
++#define UINT_LEAST16_TYPE "short unsigned int"
++#define UINT_LEAST32_TYPE "unsigned int"
++#define UINT_LEAST64_TYPE "long long unsigned int"
++
++#define INT_FAST8_TYPE "signed char"
++#define INT_FAST16_TYPE "short int"
++#define INT_FAST32_TYPE "int"
++#define INT_FAST64_TYPE "long long int"
++#define UINT_FAST8_TYPE "unsigned char"
++#define UINT_FAST16_TYPE "short unsigned int"
++#define UINT_FAST32_TYPE "unsigned int"
++#define UINT_FAST64_TYPE "long long unsigned int"
++
++#define INTPTR_TYPE "int"
++#define UINTPTR_TYPE "unsigned int"
+--- /dev/null
++++ b/gcc/config/arm/mingw32.h
+@@ -0,0 +1,93 @@
++/* Operating system specific defines to be used when targeting GCC for
++   hosting on Windows CE, using GNU tools and the Windows32 API Library.
++   Copyright (C) 2006
++   Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 2, or (at your option)
++any later version.
++
++GCC is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING.  If not, write to
++the Free Software Foundation, 51 Franklin Street, Fifth Floor,
++Boston, MA 02110-1301, USA.  */
++
++#undef EXTRA_OS_CPP_BUILTINS
++#define EXTRA_OS_CPP_BUILTINS()					\
++  do								\
++    {								\
++      builtin_define ("__CEGCC_VERSION__");			\
++      builtin_define ("__COREDLL__");				\
++      builtin_define ("__MINGW32__");				\
++      builtin_define ("__MINGW32CE__");				\
++      builtin_define ("_WIN32");				\
++      builtin_define_std ("WIN32");				\
++      builtin_define_std ("WINNT");				\
++    }								\
++  while (0)
++
++#undef CPP_SPEC
++#define CPP_SPEC "%{posix:-D_POSIX_SOURCE} %{mthreads:-D_MT}"
++
++#undef LIB_SPEC
++#define LIB_SPEC "%{pg:-lgmon} -lcoredll"
++
++/* Include in the mingw32 libraries with libgcc */
++#undef LINK_SPEC
++#define LINK_SPEC "%{shared|mdll: --shared} \
++  %{static:-Bstatic} %{!static:-Bdynamic} \
++  %{shared|mdll: -e DllMainCRTStartup}"
++
++/* Include in the mingw32 libraries with libgcc */
++#undef LIBGCC_SPEC
++#define LIBGCC_SPEC \
++  "%{mthreads:-lmingwthrd} -lmingw32 -lgcc -lceoldname -lmingwex -lcoredll"
++
++#undef STARTFILE_SPEC
++#define STARTFILE_SPEC "%{shared|mdll:dllcrt3%O%s} \
++  %{!shared:%{!mdll:crt3%O%s}} %{pg:gcrt3%O%s}"
++
++/* Override startfile prefix defaults.  */
++#ifndef STANDARD_STARTFILE_PREFIX_1
++#define STANDARD_STARTFILE_PREFIX_1 "/mingw/lib/"
++#endif
++#ifndef STANDARD_STARTFILE_PREFIX_2
++#define STANDARD_STARTFILE_PREFIX_2 ""
++#endif
++
++/* Output STRING, a string representing a filename, to FILE.
++   We canonicalize it to be in Unix format (backslashes are replaced
++   forward slashes.  */
++#undef OUTPUT_QUOTED_STRING
++#define OUTPUT_QUOTED_STRING(FILE, STRING)               \
++do {						         \
++  const char *_string = (const char *) (STRING);	 \
++  char c;					         \
++						         \
++  putc ('\"', (FILE));				         \
++						         \
++  while ((c = *_string++) != 0)			         \
++    {						         \
++      if (c == '\\')				         \
++	c = '/';				         \
++						         \
++      if (ISPRINT (c))                                   \
++        {                                                \
++          if (c == '\"')			         \
++	    putc ('\\', (FILE));		         \
++          putc (c, (FILE));			         \
++        }                                                \
++      else                                               \
++        fprintf ((FILE), "\\%03o", (unsigned char) c);	 \
++    }						         \
++						         \
++  putc ('\"', (FILE));					 \
++} while (0)
+--- /dev/null
++++ b/gcc/config/arm/msformat-c.cc
+@@ -0,0 +1 @@
++#include "../i386/msformat-c.cc"
+--- /dev/null
++++ b/gcc/config/arm/pe-cxx.cc
+@@ -0,0 +1,175 @@
++/* Target support for C++ classes on Windows.
++   Contributed by Danny Smith (dannysmith@users.sourceforge.net)
++   Copyright (C) 2005-2016 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify it under
++the terms of the GNU General Public License as published by the Free
++Software Foundation; either version 3, or (at your option) any later
++version.
++
++GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or
++FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#include "config.h"
++#include "system.h"
++#include "coretypes.h"
++#include "cp/cp-tree.h" /* This is why we're a separate module.  */
++#include "stringpool.h"
++#include "attribs.h"
++
++bool
++arm_pe_type_dllimport_p (tree decl)
++{
++   gcc_assert (TREE_CODE (decl) == VAR_DECL
++               || TREE_CODE (decl) == FUNCTION_DECL);
++
++   if (TARGET_NOP_FUN_DLLIMPORT && TREE_CODE (decl) == FUNCTION_DECL)
++     return false;
++
++   /* We ignore the dllimport attribute for inline member functions.
++      This differs from MSVC behavior which treats it like GNUC
++      'extern inline' extension.  Also ignore for template
++      instantiations with linkonce semantics and artificial methods.  */
++    if (TREE_CODE (decl) ==  FUNCTION_DECL
++        && (DECL_DECLARED_INLINE_P (decl)
++	    || DECL_TEMPLATE_INSTANTIATION (decl)
++	    || DECL_ARTIFICIAL (decl)))
++      return false;
++
++  /* Overrides of the class dllimport decls by out-of-class definitions are 
++     handled by tree.c:merge_dllimport_decl_attributes.   */
++  return true;
++}
++
++
++bool
++arm_pe_type_dllexport_p (tree decl)
++{
++   gcc_assert (TREE_CODE (decl) == VAR_DECL 
++               || TREE_CODE (decl) == FUNCTION_DECL);
++   /* Avoid exporting compiler-generated default dtors and copy ctors.
++      The only artificial methods that need to be exported are virtual
++      and non-virtual thunks.  */
++   if (TREE_CODE (TREE_TYPE (decl)) == METHOD_TYPE
++       && DECL_ARTIFICIAL (decl) && !DECL_THUNK_P (decl))
++     return false;
++  if (TREE_CODE (decl) == FUNCTION_DECL
++      && DECL_DECLARED_INLINE_P (decl))
++    {
++      if (DECL_REALLY_EXTERN (decl)
++	  || !flag_keep_inline_dllexport)
++	return false;
++    }
++   return true;
++}
++
++static inline void maybe_add_dllimport (tree decl)
++{
++  if (arm_pe_type_dllimport_p (decl))
++    DECL_DLLIMPORT_P (decl) = 1;   
++}
++
++static inline void maybe_add_dllexport (tree decl) 
++{
++  if (arm_pe_type_dllexport_p (decl))
++    {   
++      tree decl_attrs = DECL_ATTRIBUTES (decl);
++      if (lookup_attribute ("dllexport", decl_attrs) != NULL_TREE)
++	/* Already done.  */
++	return;
++      DECL_ATTRIBUTES (decl) = tree_cons (get_identifier ("dllexport"),
++					  NULL_TREE, decl_attrs);
++    }
++}
++
++void
++arm_pe_adjust_class_at_definition (tree t)
++{
++  tree member;
++
++  gcc_assert (CLASS_TYPE_P (t));
++ 
++ 
++  if (lookup_attribute ("dllexport", TYPE_ATTRIBUTES (t)) != NULL_TREE)
++    {
++      tree tmv = TYPE_MAIN_VARIANT (t);
++
++      /* Make sure that we set dllexport attribute to typeinfo's
++	 base declaration, as otherwise it would fail to be exported as
++	 it isn't a class-member.  */
++      if (tmv != NULL_TREE
++	  && CLASSTYPE_TYPEINFO_VAR (tmv) != NULL_TREE)
++	{
++	  tree na, ti_decl = CLASSTYPE_TYPEINFO_VAR (tmv);
++	  na = tree_cons (get_identifier ("dllexport"), NULL_TREE,
++			  NULL_TREE);
++	  decl_attributes (&ti_decl, na, 0);
++	}
++
++      /* Check FUNCTION_DECL's and static VAR_DECL's.  */
++      for (member = TYPE_FIELDS (t); member; member = DECL_CHAIN (member))
++	if (TREE_CODE (member) == VAR_DECL)     
++	  maybe_add_dllexport (member);
++	else if (TREE_CODE (member) == FUNCTION_DECL)
++	  {
++	    tree thunk;
++	    maybe_add_dllexport (member);
++	  
++	    /* Also add the attribute to its thunks.  */
++	    for (thunk = DECL_THUNKS (member); thunk;
++		 thunk = TREE_CHAIN (thunk))
++	      maybe_add_dllexport (thunk);
++	  }
++
++      /* Check vtables  */
++      for (member = CLASSTYPE_VTABLES (t);
++	   member; member = DECL_CHAIN (member))
++	if (TREE_CODE (member) == VAR_DECL) 
++	  maybe_add_dllexport (member);
++    }
++
++  else if (lookup_attribute ("dllimport", TYPE_ATTRIBUTES (t)) != NULL_TREE)
++    {
++      /* We don't actually add the attribute to the decl, just set the flag
++	 that signals that the address of this symbol is not a compile-time
++	 constant.   Any subsequent out-of-class declaration of members wil
++	 cause the DECL_DLLIMPORT_P flag to be unset.
++	 (See  tree.c: merge_dllimport_decl_attributes).
++	 That is just right since out-of class declarations can only be a
++	 definition.   */
++
++      /* Check FUNCTION_DECL's and static VAR_DECL's.  */
++      for (member = TYPE_FIELDS (t); member; member = DECL_CHAIN (member))
++	if (TREE_CODE (member) == VAR_DECL)     
++	  maybe_add_dllimport (member);
++	else if (TREE_CODE (member) == FUNCTION_DECL)
++	  {
++	    tree thunk;
++	    maybe_add_dllimport (member);
++	  
++	    /* Also add the attribute to its thunks.  */
++	    for (thunk = DECL_THUNKS (member); thunk;
++		 thunk = DECL_CHAIN (thunk))
++	      maybe_add_dllimport (thunk);
++	  }
++ 
++      /* Check vtables  */
++      for (member = CLASSTYPE_VTABLES (t);
++	   member;  member = DECL_CHAIN (member))
++	if (TREE_CODE (member) == VAR_DECL) 
++	  maybe_add_dllimport (member);
++
++      /* We leave typeinfo tables alone.  We can't mark TI objects as
++	dllimport, since the address of a secondary VTT may be needed
++	for static initialization of a primary VTT.  VTT's  of
++	dllimport'd classes should always be link-once COMDAT.  */ 
++    }
++}
+--- /dev/null
++++ b/gcc/config/arm/pe-stubs.cc
+@@ -0,0 +1,41 @@
++/* Dummy subroutines for language-specific support on Windows.
++   Contributed by Danny Smith (dannysmith@users.sourceforge.net)
++   Copyright (C) 2005-2016 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify it under
++the terms of the GNU General Public License as published by the Free
++Software Foundation; either version 3, or (at your option) any later
++version.
++
++GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or
++FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#include "config.h"
++#include "system.h"
++#include "coretypes.h"
++
++bool
++arm_pe_type_dllimport_p (tree)
++{
++  return false;
++}
++
++
++bool
++arm_pe_type_dllexport_p (tree)
++{
++  return false;
++}
++
++
++void
++arm_pe_adjust_class_at_definition (tree)
++{ }
+--- /dev/null
++++ b/gcc/config/arm/pe.cc
+@@ -0,0 +1,675 @@
++/* Routines for GCC for ARM/pe.
++   Copyright (C) 1995-2016 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify it under
++the terms of the GNU General Public License as published by the Free
++Software Foundation; either version 3, or (at your option) any later
++version.
++
++GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or
++FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#include "config.h"
++#include "system.h"
++#include "coretypes.h"
++#include "target.h"
++#include "function.h"
++#include "basic-block.h"
++#include "rtl.h"
++#include "tree.h"
++#include "memmodel.h"
++#include "gimple.h"
++#include "tm_p.h"
++#include "stringpool.h"
++#include "attribs.h"
++#include "emit-rtl.h"
++#include "cgraph.h"
++#include "lto-streamer.h"
++#include "output.h"
++#include "varasm.h"
++#include "lto-section-names.h"
++
++
++/* Return the type that we should use to determine if DECL is
++   imported or exported.  */
++
++static tree
++associated_type (tree decl)
++{
++  return (DECL_CONTEXT (decl) && TYPE_P (DECL_CONTEXT (decl))
++          ?  DECL_CONTEXT (decl) : NULL_TREE);
++}
++
++/* Return true if DECL should be a dllexport'd object.  */
++
++static bool
++arm_pe_determine_dllexport_p (tree decl)
++{
++  if (TREE_CODE (decl) != VAR_DECL && TREE_CODE (decl) != FUNCTION_DECL)
++    return false;
++
++  /* Don't export local clones of dllexports.  */
++  if (!TREE_PUBLIC (decl))
++    return false;
++
++  if (TREE_CODE (decl) == FUNCTION_DECL
++      && DECL_DECLARED_INLINE_P (decl)
++      && !flag_keep_inline_dllexport)
++    return false; 
++
++  if (lookup_attribute ("dllexport", DECL_ATTRIBUTES (decl)))
++    return true;
++
++  return false;
++}
++
++/* Return true if DECL should be a dllimport'd object.  */
++
++static bool
++arm_pe_determine_dllimport_p (tree decl)
++{
++  tree assoc;
++
++  if (TREE_CODE (decl) != VAR_DECL && TREE_CODE (decl) != FUNCTION_DECL)
++    return false;
++
++  if (DECL_DLLIMPORT_P (decl))
++    return true;
++
++  /* The DECL_DLLIMPORT_P flag was set for decls in the class definition
++     by  targetm.cxx.adjust_class_at_definition.  Check again to emit
++     error message if the class attribute has been overridden by an
++     out-of-class definition of static data.  */
++  assoc = associated_type (decl);
++  if (assoc && lookup_attribute ("dllimport", TYPE_ATTRIBUTES (assoc))
++      && TREE_CODE (decl) == VAR_DECL
++      && TREE_STATIC (decl) && TREE_PUBLIC (decl)
++      && !DECL_EXTERNAL (decl)
++      /* vtable's are linkonce constants, so defining a vtable is not
++	 an error as long as we don't try to import it too.  */
++      && !DECL_VIRTUAL_P (decl))
++	error ("definition of static data member %q+D of "
++	       "dllimport%'d class", decl);
++
++  return false;
++}
++
++/* Emit an assembler directive to set symbol for DECL visibility to
++   the visibility type VIS, which must not be VISIBILITY_DEFAULT.
++   As for PE there is no hidden support in gas, we just warn for
++   user-specified visibility attributes.  */
++
++void
++arm_pe_assemble_visibility (tree decl, int)
++{
++  if (!decl
++      || !lookup_attribute ("visibility", DECL_ATTRIBUTES (decl)))
++    return;
++  if (!DECL_ARTIFICIAL (decl))
++    warning (OPT_Wattributes, "visibility attribute not supported "
++			      "in this configuration; ignored");
++}
++
++/* This is used as a target hook to modify the DECL_ASSEMBLER_NAME
++   in the language-independent default hook
++   langhooks,c:lhd_set_decl_assembler_name ()
++   and in cp/mangle,c:mangle_decl ().  */
++tree
++arm_pe_mangle_decl_assembler_name (tree decl, tree id)
++{
++  return id;
++}
++
++/* This hook behaves the same as varasm.c/assemble_name(), but
++   generates the name into memory rather than outputting it to
++   a file stream.  */
++
++tree
++arm_pe_mangle_assembler_name (const char *name)
++{
++  const char *skipped = name + (*name == '*' ? 1 : 0);
++  const char *stripped = targetm.strip_name_encoding (skipped);
++  if (*name != '*' && *user_label_prefix)
++    stripped = ACONCAT ((user_label_prefix, stripped, NULL));
++  return get_identifier (stripped);
++}
++
++void
++arm_pe_encode_section_info (tree decl, rtx rtl, int first)
++{
++  rtx symbol;
++  int flags;
++
++  /* Do this last, due to our frobbing of DECL_DLLIMPORT_P above.  */
++  default_encode_section_info (decl, rtl, first);
++
++  /* Careful not to prod global register variables.  */
++  if (!MEM_P (rtl))
++    return;
++
++  symbol = XEXP (rtl, 0);
++  gcc_assert (GET_CODE (symbol) == SYMBOL_REF);
++
++  switch (TREE_CODE (decl))
++    {
++    case FUNCTION_DECL:
++    case VAR_DECL:
++      break;
++
++    default:
++      return;
++    }
++
++  /* Mark the decl so we can tell from the rtl whether the object is
++     dllexport'd or dllimport'd.  tree.c: merge_dllimport_decl_attributes
++     handles dllexport/dllimport override semantics.  */
++  flags = (SYMBOL_REF_FLAGS (symbol) &
++	   ~(SYMBOL_FLAG_DLLIMPORT | SYMBOL_FLAG_DLLEXPORT));
++  if (arm_pe_determine_dllexport_p (decl))
++    flags |= SYMBOL_FLAG_DLLEXPORT;
++  else if (arm_pe_determine_dllimport_p (decl))
++    flags |= SYMBOL_FLAG_DLLIMPORT;
++ 
++  SYMBOL_REF_FLAGS (symbol) = flags;
++}
++
++
++bool
++arm_pe_binds_local_p (const_tree exp)
++{
++  if ((TREE_CODE (exp) == VAR_DECL || TREE_CODE (exp) == FUNCTION_DECL)
++      && DECL_DLLIMPORT_P (exp))
++    return false;
++
++  /* External public symbols, which aren't weakref-s,
++     have local-binding for PE targets.  */
++  if (DECL_P (exp)
++      && !lookup_attribute ("weakref", DECL_ATTRIBUTES (exp))
++      && TREE_PUBLIC (exp)
++      && DECL_EXTERNAL (exp))
++    return true;
++
++#ifndef MAKE_DECL_ONE_ONLY
++  /* PR target/66655: If a function has been marked as DECL_ONE_ONLY
++     but we do not the means to make it so, then do not allow it to
++     bind locally.  */
++  if (DECL_P (exp)
++      && TREE_CODE (exp) == FUNCTION_DECL
++      && TREE_PUBLIC (exp)
++      && DECL_ONE_ONLY (exp)
++      && ! DECL_EXTERNAL (exp)
++      && DECL_DECLARED_INLINE_P (exp))
++    return false;
++#endif
++  
++  return default_binds_local_p_1 (exp, 0);
++}
++
++/* Also strip the fastcall prefix and stdcall suffix.  */
++
++const char *
++arm_pe_strip_name_encoding_full (const char *str)
++{
++  const char *p;
++  const char *name = default_strip_name_encoding (str);
++
++  /* Strip leading '@' on fastcall symbols.  */
++  if (*name == '@')
++    name++;
++
++  /* Strip trailing "@n".  */
++  p = strchr (name, '@');
++  if (p)
++    return ggc_alloc_string (name, p - name);
++
++  return name;
++}
++
++void
++arm_pe_unique_section (tree decl, int reloc)
++{
++  int len;
++  const char *name, *prefix;
++  char *string;
++
++  /* Ignore RELOC, if we are allowed to put relocated
++     const data into read-only section.  */
++  if (!flag_writable_rel_rdata)
++    reloc = 0;
++  name = IDENTIFIER_POINTER (DECL_ASSEMBLER_NAME (decl));
++  name = arm_pe_strip_name_encoding_full (name);
++
++  /* The object is put in, for example, section .text$foo.
++     The linker will then ultimately place them in .text
++     (everything from the $ on is stripped). Don't put
++     read-only data in .rdata section to avoid a PE linker
++     bug when .rdata$* grouped sections are used in code
++     without a .rdata section.  */
++  if (TREE_CODE (decl) == FUNCTION_DECL)
++    prefix = ".text$";
++  else if (decl_readonly_section (decl, reloc))
++    prefix = ".rdata$";
++  else
++    prefix = ".data$";
++  len = strlen (name) + strlen (prefix);
++  string = XALLOCAVEC (char, len + 1);
++  sprintf (string, "%s%s", prefix, name);
++
++  set_decl_section_name (decl, string);
++}
++
++/* Local and global relocs can be placed always into readonly memory for
++   memory for PE-COFF targets.  */
++int
++arm_pe_reloc_rw_mask (void)
++{
++  return 0;
++}
++
++/* Select a set of attributes for section NAME based on the properties
++   of DECL and whether or not RELOC indicates that DECL's initializer
++   might contain runtime relocations.
++
++   We make the section read-only and executable for a function decl,
++   read-only for a const data decl, and writable for a non-const data decl.
++
++   If the section has already been defined, to not allow it to have
++   different attributes, as (1) this is ambiguous since we're not seeing
++   all the declarations up front and (2) some assemblers (e.g. SVR4)
++   do not recognize section redefinitions.  */
++/* ??? This differs from the "standard" PE implementation in that we
++   handle the SHARED variable attribute.  Should this be done for all
++   PE targets?  */
++
++#define SECTION_PE_SHARED	SECTION_MACH_DEP
++
++unsigned int
++arm_pe_section_type_flags (tree decl, const char *, int reloc)
++{
++  unsigned int flags;
++
++  /* Ignore RELOC, if we are allowed to put relocated
++     const data into read-only section.  */
++  if (!flag_writable_rel_rdata)
++    reloc = 0;
++
++  if (decl && TREE_CODE (decl) == FUNCTION_DECL)
++    flags = SECTION_CODE;
++  else if (decl && decl_readonly_section (decl, reloc))
++    flags = 0;
++  else
++    {
++      flags = SECTION_WRITE;
++
++      if (decl && TREE_CODE (decl) == VAR_DECL
++	  && lookup_attribute ("shared", DECL_ATTRIBUTES (decl)))
++	flags |= SECTION_PE_SHARED;
++    }
++
++  if (decl && DECL_P (decl) && DECL_ONE_ONLY (decl))
++    flags |= SECTION_LINKONCE;
++
++  return flags;
++}
++
++void
++arm_pe_asm_named_section (const char *name, unsigned int flags, 
++			   tree decl)
++{
++  char flagchars[8], *f = flagchars;
++
++#if defined (HAVE_GAS_SECTION_EXCLUDE) && HAVE_GAS_SECTION_EXCLUDE == 1
++  if ((flags & SECTION_EXCLUDE) != 0)
++    *f++ = 'e';
++#endif
++
++  if ((flags & (SECTION_CODE | SECTION_WRITE)) == 0)
++    /* readonly data */
++    {
++      *f++ ='d';  /* This is necessary for older versions of gas.  */
++      *f++ ='r';
++    }
++  else	
++    {
++      if (flags & SECTION_CODE)
++        *f++ = 'x';
++      if (flags & SECTION_WRITE)
++        *f++ = 'w';
++      if (flags & SECTION_PE_SHARED)
++        *f++ = 's';
++#if !defined (HAVE_GAS_SECTION_EXCLUDE) || HAVE_GAS_SECTION_EXCLUDE == 0
++      /* If attribute "e" isn't supported we mark this section as
++         never-load.  */
++      if ((flags & SECTION_EXCLUDE) != 0)
++	*f++ = 'n';
++#endif
++    }
++
++  /* LTO sections need 1-byte alignment to avoid confusing the
++     zlib decompression algorithm with trailing zero pad bytes.  */
++  if (strncmp (name, LTO_SECTION_NAME_PREFIX,
++			strlen (LTO_SECTION_NAME_PREFIX)) == 0)
++    *f++ = '0';
++
++  *f = '\0';
++
++  fprintf (asm_out_file, "\t.section\t%s,\"%s\"\n", name, flagchars);
++
++  if (flags & SECTION_LINKONCE)
++    {
++      /* Functions may have been compiled at various levels of
++	 optimization so we can't use `same_size' here.
++	 Instead, have the linker pick one, without warning.
++	 If 'selectany' attribute has been specified,  MS compiler
++	 sets 'discard' characteristic, rather than telling linker
++	 to warn of size or content mismatch, so do the same.  */ 
++      bool discard = (flags & SECTION_CODE)
++		      || (TREE_CODE (decl) != IDENTIFIER_NODE
++			  && lookup_attribute ("selectany",
++					       DECL_ATTRIBUTES (decl)));
++      fprintf (asm_out_file, "\t.linkonce %s\n",
++	       (discard  ? "discard" : "same_size"));
++    }
++}
++
++/* Beware, DECL may be NULL if compile_file() is emitting the LTO marker.  */
++
++void
++arm_pe_asm_output_aligned_decl_common (FILE *stream, tree decl,
++					const char *name, HOST_WIDE_INT size,
++					HOST_WIDE_INT align)
++{
++  HOST_WIDE_INT rounded;
++
++  /* Compute as in assemble_noswitch_variable, since we don't have
++     support for aligned common on older binutils.  We must also
++     avoid emitting a common symbol of size zero, as this is the
++     overloaded representation that indicates an undefined external
++     symbol in the PE object file format.  */
++  rounded = size ? size : 1;
++  rounded += (BIGGEST_ALIGNMENT / BITS_PER_UNIT) - 1;
++  rounded = (rounded / (BIGGEST_ALIGNMENT / BITS_PER_UNIT)
++	     * (BIGGEST_ALIGNMENT / BITS_PER_UNIT));
++  
++  arm_pe_maybe_record_exported_symbol (decl, name, 1);
++
++  fprintf (stream, "\t.comm\t");
++  assemble_name (stream, name);
++  fprintf (stream, ", " HOST_WIDE_INT_PRINT_DEC "\t" ASM_COMMENT_START
++	   " " HOST_WIDE_INT_PRINT_DEC "\n", rounded, size);
++}
++
++/* The Microsoft linker requires that every function be marked as
++   DT_FCN.  When using gas on cygwin, we must emit appropriate .type
++   directives.  */
++
++#include "gsyms.h"
++
++/* Mark a function appropriately.  This should only be called for
++   functions for which we are not emitting COFF debugging information.
++   FILE is the assembler output file, NAME is the name of the
++   function, and PUB is nonzero if the function is globally
++   visible.  */
++
++void
++arm_pe_declare_function_type (FILE *file, const char *name, int pub)
++{
++  fprintf (file, "\t.def\t");
++  assemble_name (file, name);
++  fprintf (file, ";\t.scl\t%d;\t.type\t%d;\t.endef\n",
++	   pub ? (int) C_EXT : (int) C_STAT,
++	   (int) DT_FCN << N_BTSHFT);
++}
++
++/* Keep a list of external functions.  */
++
++struct GTY(()) extern_list
++{
++  struct extern_list *next;
++  tree decl;
++  const char *name;
++};
++
++static GTY(()) struct extern_list *extern_head;
++
++/* Assemble an external function reference.  We need to keep a list of
++   these, so that we can output the function types at the end of the
++   assembly.  We can't output the types now, because we might see a
++   definition of the function later on and emit debugging information
++   for it then.  */
++
++void
++arm_pe_record_external_function (tree decl, const char *name)
++{
++  struct extern_list *p;
++
++  p = ggc_alloc<extern_list> ();
++  p->next = extern_head;
++  p->decl = decl;
++  p->name = name;
++  extern_head = p;
++}
++
++/* Keep a list of exported symbols.  */
++
++struct GTY(()) export_list
++{
++  struct export_list *next;
++  const char *name;
++  int is_data;		/* used to type tag exported symbols.  */
++};
++
++/* Keep a list of stub symbols.  */
++
++struct GTY(()) stub_list
++{
++  struct stub_list *next;
++  const char *name;
++};
++
++static GTY(()) struct export_list *export_head;
++
++static GTY(()) struct stub_list *stub_head;
++
++/* Assemble an export symbol entry.  We need to keep a list of
++   these, so that we can output the export list at the end of the
++   assembly.  We used to output these export symbols in each function,
++   but that causes problems with GNU ld when the sections are
++   linkonce.  Beware, DECL may be NULL if compile_file() is emitting
++   the LTO marker.  */
++
++void
++arm_pe_maybe_record_exported_symbol (tree decl, const char *name, int is_data)
++{
++  rtx symbol;
++  struct export_list *p;
++
++  if (!decl)
++    return;
++
++  symbol = XEXP (DECL_RTL (decl), 0);
++  gcc_assert (GET_CODE (symbol) == SYMBOL_REF);
++  if (!SYMBOL_REF_DLLEXPORT_P (symbol))
++    return;
++
++  gcc_assert (TREE_PUBLIC (decl));
++
++  p = ggc_alloc<export_list> ();
++  p->next = export_head;
++  p->name = name;
++  p->is_data = is_data;
++  export_head = p;
++}
++
++void
++arm_pe_record_stub (const char *name)
++{
++  struct stub_list *p;
++
++  if (!name || *name == 0)
++    return;
++
++  p = stub_head;
++  while (p != NULL)
++    {
++      if (p->name[0] == *name
++          && !strcmp (p->name, name))
++	return;
++      p = p->next;
++    }
++
++  p = ggc_alloc<stub_list> ();
++  p->next = stub_head;
++  p->name = name;
++  stub_head = p;
++}
++
++
++#ifdef CXX_WRAP_SPEC_LIST
++
++/* Search for a function named TARGET in the list of library wrappers
++   we are using, returning a pointer to it if found or NULL if not.
++   This function might be called on quite a few symbols, and we only
++   have the list of names of wrapped functions available to us as a
++   spec string, so first time round we lazily initialise a hash table
++   to make things quicker.  */
++
++static const char *
++arm_find_on_wrapper_list (const char *target)
++{
++  static char first_time = 1;
++  static hash_table<nofree_string_hash> *wrappers;
++
++  if (first_time)
++    {
++      /* Beware that this is not a complicated parser, it assumes
++         that any sequence of non-whitespace beginning with an
++	 underscore is one of the wrapped symbols.  For now that's
++	 adequate to distinguish symbols from spec substitutions
++	 and command-line options.  */
++      static char wrapper_list_buffer[] = CXX_WRAP_SPEC_LIST;
++      char *bufptr;
++      /* Breaks up the char array into separated strings
++         strings and enter them into the hash table.  */
++      wrappers = new hash_table<nofree_string_hash> (8);
++      for (bufptr = wrapper_list_buffer; *bufptr; ++bufptr)
++	{
++	  char *found = NULL;
++	  if (ISSPACE (*bufptr))
++	    continue;
++	  if (*bufptr == '_')
++	    found = bufptr;
++	  while (*bufptr && !ISSPACE (*bufptr))
++	    ++bufptr;
++	  if (*bufptr)
++	    *bufptr = 0;
++	  if (found)
++	    *wrappers->find_slot (found, INSERT) = found;
++	}
++      first_time = 0;
++    }
++
++  return wrappers->find (target);
++}
++
++#endif /* CXX_WRAP_SPEC_LIST */
++
++/* This is called at the end of assembly.  For each external function
++   which has not been defined, we output a declaration now.  We also
++   output the .drectve section.  */
++
++void
++arm_pe_file_end (void)
++{
++  struct extern_list *p;
++
++  for (p = extern_head; p != NULL; p = p->next)
++    {
++      tree decl;
++
++      decl = p->decl;
++
++      /* Positively ensure only one declaration for any given symbol.  */
++      if (! TREE_ASM_WRITTEN (decl)
++	  && TREE_SYMBOL_REFERENCED (DECL_ASSEMBLER_NAME (decl)))
++	{
++#ifdef CXX_WRAP_SPEC_LIST
++	  /* To ensure the DLL that provides the corresponding real
++	     functions is still loaded at runtime, we must reference
++	     the real function so that an (unused) import is created.  */
++	  const char *realsym = arm_find_on_wrapper_list (p->name);
++	  if (realsym)
++	    arm_pe_declare_function_type (asm_out_file,
++		concat ("__real_", realsym, NULL), TREE_PUBLIC (decl));
++#endif /* CXX_WRAP_SPEC_LIST */
++	  TREE_ASM_WRITTEN (decl) = 1;
++	  arm_pe_declare_function_type (asm_out_file, p->name,
++					 TREE_PUBLIC (decl));
++	}
++    }
++
++  if (export_head)
++    {
++      struct export_list *q;
++      drectve_section ();
++      for (q = export_head; q != NULL; q = q->next)
++	{
++	  fprintf (asm_out_file, "\t.ascii \" -export:\\\"%s\\\"%s\"\n",
++		   default_strip_name_encoding (q->name),
++		   (q->is_data ? ",data" : ""));
++	}
++    }
++
++  if (stub_head)
++    {
++      struct stub_list *q;
++
++      for (q = stub_head; q != NULL; q = q->next)
++	{
++	  const char *name = q->name;
++	  const char *oname;
++
++	  if (name[0] == '*')
++	    ++name;
++	  oname = name;
++	  if (name[0] == '.')
++	    ++name;
++	  if (strncmp (name, "refptr.", 7) != 0)
++	    continue;
++	  name += 7;
++	  fprintf (asm_out_file, "\t.section\t.rdata$%s, \"dr\"\n"
++	  		   "\t.globl\t%s\n"
++			   "\t.linkonce\tdiscard\n", oname, oname);
++	  fprintf (asm_out_file, "%s:\n\t.quad\t%s\n", oname, name);
++	}
++    }
++}
++
++void
++arm_pe_start_function (FILE *f, const char *name, tree decl)
++{
++  arm_pe_maybe_record_exported_symbol (decl, name, 0);
++  arm_pe_declare_function_type (f, name, TREE_PUBLIC (decl));
++  /* In case section was altered by debugging output.  */
++  if (decl != NULL_TREE)
++    switch_to_section (function_section (decl));
++  if (TARGET_THUMB)
++    fprintf (f, "\t.code 16\n");
++  ASM_OUTPUT_FUNCTION_LABEL (f, name, decl);
++}
++
++void
++arm_pe_end_function (FILE *f, const char *, tree)
++{
++}
++
++
++#include "gt-pe.h"
+--- /dev/null
++++ b/gcc/config/arm/pe.h
+@@ -0,0 +1,136 @@
++/* Definitions of target machine for GNU compiler, for ARM with PE obj format.
++   Copyright (C) 1995, 1996, 1999, 2000, 2002, 2003, 2004, 2005, 2007, 2011
++   Free Software Foundation, Inc.
++   Contributed by Doug Evans (dje@cygnus.com).
++   
++   This file is part of GCC.
++
++   GCC is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published
++   by the Free Software Foundation; either version 3, or (at your
++   option) any later version.
++
++   GCC is distributed in the hope that it will be useful, but WITHOUT
++   ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++   or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
++   License for more details.
++
++   You should have received a copy of the GNU General Public License
++   along with GCC; see the file COPYING3.  If not see
++   <http://www.gnu.org/licenses/>.  */
++
++/* Enable PE specific code.  */
++#define ARM_PE		1
++
++#define ARM_PE_FLAG_CHAR '@'
++
++/* Ensure that @x. will be stripped from the function name.  */
++#undef SUBTARGET_NAME_ENCODING_LENGTHS
++#define SUBTARGET_NAME_ENCODING_LENGTHS  \
++  case ARM_PE_FLAG_CHAR: return 3;
++
++#undef  USER_LABEL_PREFIX
++#define USER_LABEL_PREFIX "_"
++
++
++/* Run-time Target Specification.  */
++
++/* Get tree.c to declare a target-specific specialization of
++   merge_decl_attributes.  */
++#define TARGET_DLLIMPORT_DECL_ATTRIBUTES 1
++
++#undef  SUBTARGET_CPP_SPEC
++#define SUBTARGET_CPP_SPEC "-D__pe__"
++
++#undef  TARGET_DEFAULT
++#define TARGET_DEFAULT	(MASK_NOP_FUN_DLLIMPORT)
++
++#undef  MULTILIB_DEFAULTS
++#define MULTILIB_DEFAULTS \
++  { "marm", "mlittle-endian", "mfloat-abi=soft", "mno-thumb-interwork" }  
++
++#undef  WCHAR_TYPE
++#define WCHAR_TYPE 	"short unsigned int"
++#undef  WCHAR_TYPE_SIZE
++#define WCHAR_TYPE_SIZE 16
++
++/* r11 is fixed.  */
++#undef  SUBTARGET_CONDITIONAL_REGISTER_USAGE
++#define SUBTARGET_CONDITIONAL_REGISTER_USAGE \
++  fixed_regs [11] = 1; \
++  call_used_regs [11] = 1;
++
++
++/* PE/COFF uses explicit import from shared libraries.  */
++#define MULTIPLE_SYMBOL_SPACES 1
++
++#define TARGET_ASM_UNIQUE_SECTION arm_pe_unique_section
++#define TARGET_ASM_FUNCTION_RODATA_SECTION default_no_function_rodata_section
++
++#define SUPPORTS_ONE_ONLY 1
++
++/* Switch into a generic section.  */
++#undef  TARGET_ASM_NAMED_SECTION
++#define TARGET_ASM_NAMED_SECTION  default_pe_asm_named_section
++
++/* Select attributes for named sections.  */
++#define TARGET_SECTION_TYPE_FLAGS  arm_pe_section_type_flags
++
++#define TARGET_ASM_FILE_START_FILE_DIRECTIVE true
++
++/* Output a reference to a label.  */
++#undef  ASM_OUTPUT_LABELREF
++#define ASM_OUTPUT_LABELREF(STREAM, NAME)  \
++  asm_fprintf (STREAM, "%U%s", arm_strip_name_encoding (NAME))
++
++/* Write the extra assembler code needed to declare a function
++   properly.  If we are generating SDB debugging information, this
++   will happen automatically, so we only need to handle other cases.  */
++#undef ASM_DECLARE_FUNCTION_NAME
++#define ASM_DECLARE_FUNCTION_NAME(FILE, NAME, DECL) \
++  arm_pe_start_function (FILE, NAME, DECL)
++
++#undef ASM_DECLARE_FUNCTION_SIZE
++#define ASM_DECLARE_FUNCTION_SIZE(FILE,NAME,DECL) \
++  arm_pe_end_function (FILE, NAME, DECL)
++
++/* Add an external function to the list of functions to be declared at
++   the end of the file.  */
++#define ASM_OUTPUT_EXTERNAL(FILE, DECL, NAME)				\
++  do									\
++    {									\
++      if (TREE_CODE (DECL) == FUNCTION_DECL)				\
++	arm_pe_record_external_function ((DECL), (NAME));		\
++    }									\
++  while (0)
++
++/* Output the label for an initialized variable.  */
++#undef ASM_DECLARE_OBJECT_NAME
++#define ASM_DECLARE_OBJECT_NAME(STREAM, NAME, DECL)	\
++do {							\
++  arm_pe_maybe_record_exported_symbol (DECL, NAME, 1);	\
++  ASM_OUTPUT_LABEL ((STREAM), (NAME));			\
++} while (0)
++
++/* Support the ctors/dtors and other sections.  */
++
++/* The PE object file format supports section alignment up to
++   8192 bytes, like i386 cygming.  Without this, BIGGEST_ALIGNMENT
++   (64 bits) would be the limit and e.g. alignas(64) would be
++   rejected.  */
++#undef MAX_OFILE_ALIGNMENT
++#define MAX_OFILE_ALIGNMENT (8192 * 8)
++
++#define drectve_section() \
++  (fprintf (asm_out_file, "\t.section .drectve\n"), \
++   in_section = NULL)
++
++/* Flags to mark dllimport/dllexport.  Used by PE ports, but handy to
++   have defined always, to avoid ifdefing.  */
++#define SYMBOL_FLAG_DLLIMPORT		(SYMBOL_FLAG_MACH_DEP << 1)
++#define SYMBOL_REF_DLLIMPORT_P(X) \
++	((SYMBOL_REF_FLAGS (X) & SYMBOL_FLAG_DLLIMPORT) != 0)
++
++#define SYMBOL_FLAG_DLLEXPORT		(SYMBOL_FLAG_MACH_DEP << 2)
++#define SYMBOL_REF_DLLEXPORT_P(X) \
++	((SYMBOL_REF_FLAGS (X) & SYMBOL_FLAG_DLLEXPORT) != 0)
+--- /dev/null
++++ b/gcc/config/arm/pe.opt
+@@ -0,0 +1,27 @@
++; PE-specific options for the ARM port
++
++; Copyright (C) 2005, 2007 Free Software Foundation, Inc.
++;
++; This file is part of GCC.
++;
++; GCC is free software; you can redistribute it and/or modify it under
++; the terms of the GNU General Public License as published by the Free
++; Software Foundation; either version 3, or (at your option) any later
++; version.
++;
++; GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++; WARRANTY; without even the implied warranty of MERCHANTABILITY or
++; FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++; for more details.
++;
++; You should have received a copy of the GNU General Public License
++; along with GCC; see the file COPYING3.  If not see
++; <http://www.gnu.org/licenses/>.
++
++mnop-fun-dllimport
++Target Mask(NOP_FUN_DLLIMPORT)
++Ignore dllimport attribute for functions
++
++mms-bitfields
++Target Mask(MS_BITFIELD_LAYOUT)
++Use native (MS) bitfield layout
+--- /dev/null
++++ b/gcc/config/arm/t-wince-pe
+@@ -0,0 +1,44 @@
++# Copyright (C) 2003, 2004, 2006, 2008, 2009, 2010, 2011
++# Free Software Foundation, Inc.
++#
++# This file is part of GCC.
++#
++# GCC is free software; you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation; either version 3, or (at your option)
++# any later version.
++#
++# GCC is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with GCC; see the file COPYING3.  If not see
++# <http://www.gnu.org/licenses/>.
++
++pe.o: $(srcdir)/config/arm/pe.cc $(CONFIG_H) $(SYSTEM_H) coretypes.h $(TM_H) \
++  $(REGS_H) hard-reg-set.h toplev.h $(HASHTAB_H) $(GGC_H) \
++  $(RTL_H) output.h flags.h $(TREE_H) expr.h $(TM_P_H)
++	$(COMPILER) -c $(ALL_COMPILERFLAGS) $(ALL_CPPFLAGS) $(INCLUDES) \
++		$(srcdir)/config/arm/pe.cc
++
++pe-cxx.o: $(srcdir)/config/arm/pe-cxx.cc $(CONFIG_H) $(SYSTEM_H) coretypes.h \
++  $(TM_H) $(RTL_H) $(REGS_H) hard-reg-set.h output.h $(TREE_H) flags.h \
++  $(TM_P_H) toplev.h $(HASHTAB_H) $(GGC_H)
++	$(COMPILER) -c $(ALL_COMPILERFLAGS) $(ALL_CPPFLAGS) $(INCLUDES) \
++		$(srcdir)/config/arm/pe-cxx.cc
++
++pe-stubs.o: $(srcdir)/config/arm/pe-stubs.cc $(CONFIG_H) $(SYSTEM_H) coretypes.h \
++  $(TM_H) $(RTL_H) $(REGS_H) hard-reg-set.h output.h $(TREE_H) flags.h \
++  $(TM_P_H) toplev.h $(HASHTAB_H) $(GGC_H)
++	$(COMPILER) -c $(ALL_COMPILERFLAGS) $(ALL_CPPFLAGS) $(INCLUDES) \
++		$(srcdir)/config/arm/pe-stubs.cc
++
++MULTILIB_OPTIONS = mfloat-abi=hard
++MULTILIB_DIRNAMES = fpu
++# Note - Thumb multilib omitted because Thumb support for
++# arm-wince-pe target does not appear to be working in binutils
++# yet... 
++# MULTILIB_OPTIONS += thumb
++# MULTILIB_DIRNAMES += thumb
+--- /dev/null
++++ b/gcc/config/arm/wince-pe.h
+@@ -0,0 +1,246 @@
++/* Definitions of target machine for GNU compiler, for ARM with WINCE-PE obj format.
++   Copyright (C) 2003, 2004, 2005, 2007 Free Software Foundation, Inc.
++   Contributed by Nick Clifton <nickc@redhat.com>
++   
++   Further development by Pedro Alves <pedro_alves@portugalmail.pt>
++
++   This file is part of GCC.
++
++   GCC is free software; you can redistribute it and/or modify it
++   under the terms of the GNU General Public License as published
++   by the Free Software Foundation; either version 3, or (at your
++   option) any later version.
++
++   GCC is distributed in the hope that it will be useful, but WITHOUT
++   ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++   or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public
++   License for more details.
++
++   You should have received a copy of the GNU General Public License
++   along with GCC; see the file COPYING3.  If not see
++   <http://www.gnu.org/licenses/>.  */
++
++/* Enable WinCE specific code.  */
++#define ARM_WINCE 1
++
++#undef MATH_LIBRARY
++#define MATH_LIBRARY ""
++
++#define TARGET_EXECUTABLE_SUFFIX ".exe"
++
++#undef SUBTARGET_CONDITIONAL_REGISTER_USAGE
++#define SUBTARGET_CONDITIONAL_REGISTER_USAGE
++
++#undef  MULTILIB_DEFAULTS
++#define MULTILIB_DEFAULTS \
++  { "marm", "mlittle-endian", "msoft-float", "mno-thumb-interwork" }  
++
++#undef SUBTARGET_CPU_DEFAULT
++#define SUBTARGET_CPU_DEFAULT TARGET_CPU_arm8
++
++/* We must store doubles in little endian order.  Specifying the
++   default of VFP assures that.  To guaranty VFP insns won't be
++   emitted by default, we default to float-abi=soft.  */
++#undef  FPUTYPE_DEFAULT
++#define FPUTYPE_DEFAULT "vfp"
++
++#undef ASM_SPEC
++#define ASM_SPEC "\
++%{mbig-endian:-EB} \
++%{mlittle-endian:-EL} \
++%(asm_cpu_spec) \
++%{mapcs-*:-mapcs-%*} \
++%(subtarget_asm_float_spec) \
++%{mthumb-interwork:-mthumb-interwork} \
++%{mfloat-abi=*} %{mfpu=*} \
++%(subtarget_extra_asm_spec)"
++
++#define TARGET_OS_CPP_BUILTINS()					\
++  do									\
++  {									\
++      /* We currently define UNDER_CE to a non-value, as it seems	\
++         MSVC2005 does the same.  */ 					\
++      builtin_define ("UNDER_CE");					\
++      builtin_define ("_UNICODE");					\
++      builtin_define_std ("UNICODE");					\
++	  /* Let's just ignore stdcall, and fastcall.  */ 		\
++      builtin_define ("__stdcall=");		\
++      builtin_define ("__fastcall=");		\
++      builtin_define ("__cdecl=");		\
++      if (!flag_iso)							\
++        {								\
++          builtin_define ("_stdcall=");	\
++          builtin_define ("_fastcall=");	\
++          builtin_define ("_cdecl=");		\
++        }								\
++      /* Even though linkonce works with static libs, this is needed 	\
++          to compare typeinfo symbols across dll boundaries.  */	\
++      builtin_define ("__GXX_MERGED_TYPEINFO_NAMES=0");			\
++      builtin_define ("__GXX_TYPEINFO_EQUALITY_INLINE=0");		\
++      EXTRA_OS_CPP_BUILTINS ();						\
++      {                                                       		\
++        /* Define these to be compatible MSFT's tools.  */    		\
++        char buf[64];                                         		\
++        int arch = arm_major_arch ();                         		\
++        sprintf (buf, "_M_ARM=%d", arch);                     		\
++        builtin_define (buf);                                 		\
++        if (arm_thumb_arch_p ())                              		\
++          {                                                   		\
++            sprintf (buf, "_M_ARMT=%d", arch);                		\
++            builtin_define (buf);                            		\
++          }                                                   		\
++        /* Always defined as empty.  */                       		\
++        builtin_define ("ARM=");                              		\
++      }                                                       		\
++  }                                                           		\
++  while (0)
++
++
++/* Define types for compatibility with MS runtime.  */
++
++#undef DEFAULT_SIGNED_CHAR
++#define DEFAULT_SIGNED_CHAR 1
++
++#undef SIZE_TYPE
++#define SIZE_TYPE "unsigned int"
++
++#undef PTRDIFF_TYPE
++#define PTRDIFF_TYPE "int"
++
++#undef WCHAR_TYPE_SIZE
++#define WCHAR_TYPE_SIZE 16
++
++#undef WCHAR_TYPE
++#define WCHAR_TYPE "short unsigned int"
++
++#undef WINT_TYPE
++#define WINT_TYPE "short unsigned int"
++
++
++#undef DWARF2_UNWIND_INFO
++#define DWARF2_UNWIND_INFO 0
++
++#define DWARF2_DEBUGGING_INFO 1
++
++#undef  PREFERRED_DEBUGGING_TYPE
++#define PREFERRED_DEBUGGING_TYPE DWARF2_DEBUG
++
++#undef HAVE_AS_DWARF2_DEBUG_LINE
++#define HAVE_AS_DWARF2_DEBUG_LINE 1
++
++/* Use section relative relocations for debugging offsets.  Unlike
++   other targets that fake this by putting the section VMA at 0, PE
++   won't allow it.  */
++#define ASM_OUTPUT_DWARF_OFFSET(FILE, SIZE, LABEL, OFFSET, BASE)	\
++  do {                                                \
++    if (SIZE != 4)                                    \
++      abort ();                                       \
++                                                      \
++    fputs ("\t.secrel32\t", FILE);                    \
++    assemble_name (FILE, LABEL);                      \
++  } while (0)
++
++/* Align output to a power of two.  Note ".align 0" is redundant,
++   and also GAS will treat it as ".align 2" which we do not want.  */
++#undef ASM_OUTPUT_ALIGN
++#define ASM_OUTPUT_ALIGN(STREAM, POWER)			\
++  do							\
++    {							\
++      if ((POWER) > 0)					\
++	fprintf (STREAM, "\t.align\t%d\n", POWER);	\
++    }							\
++  while (0)
++
++/* Prefix for internally generated assembler labels.  If we aren't using
++   underscores, we are using prefix `.'s to identify labels that should
++   be ignored.  */
++/* If user-symbols don't have underscores,
++   then it must take more than `L' to identify
++   a label that should be ignored.  */
++
++#undef  LPREFIX
++#define LPREFIX ".L"
++
++#undef LOCAL_LABEL_PREFIX
++#define LOCAL_LABEL_PREFIX "."
++
++/* The prefix to add to user-visible assembler symbols.
++   Arm Windows CE is not underscored.  */
++
++#undef  USER_LABEL_PREFIX
++#define USER_LABEL_PREFIX ""
++
++/* This is how to store into the string BUF
++   the symbol_ref name of an internal numbered label where
++   PREFIX is the class of label and NUM is the number within the class.
++   This is suitable for output with `assemble_name'.  */
++#undef  ASM_GENERATE_INTERNAL_LABEL
++#define ASM_GENERATE_INTERNAL_LABEL(BUF,PREFIX,NUMBER)	\
++  sprintf ((BUF), ".%s%ld", (PREFIX), (long)(NUMBER))
++
++/* GNU as supports weak symbols on PECOFF. */
++#ifdef HAVE_GAS_WEAK
++#define ASM_WEAKEN_LABEL(FILE, NAME)  \
++  do                                  \
++    {                                 \
++      fputs ("\t.weak\t", (FILE));    \
++      assemble_name ((FILE), (NAME)); \
++      fputc ('\n', (FILE));           \
++    }                                 \
++  while (0)
++
++#endif /* HAVE_GAS_WEAK */
++
++/* We have to re-define this to prevent any conflicts.  */
++#undef ARM_MCOUNT_NAME
++#define ARM_MCOUNT_NAME "_mcount"
++
++
++/* Emit code to check the stack when allocating more than 4000
++   bytes in one go.  */
++/*#define CHECK_STACK_LIMIT 4000 */
++
++
++
++/* TARGET_BIG_ENDIAN_DEFAULT is set in
++   config.gcc for big endian configurations.  */
++#if TARGET_BIG_ENDIAN_DEFAULT
++#define TARGET_ENDIAN_DEFAULT    MASK_BIG_END
++#define TARGET_ENDIAN_OPTION     "mbig-endian"
++#define TARGET_LINKER_EMULATION  "armelfb_linux"
++#else
++#define TARGET_ENDIAN_DEFAULT    0
++#define TARGET_ENDIAN_OPTION     "mlittle-endian"
++#define TARGET_LINKER_EMULATION  "armelf_linux"
++#endif
++
++/* We do bitfields MSVC-compatibly by default.
++   We choose to be compatible with Microsoft's ARM and Thumb compilers,
++   which always return aggregates in memory.  */
++
++/* TODO: Maybe add MASK_STACK_PROBE ? and enable CHECK_STACK_LIMIT?  */
++#undef TARGET_DEFAULT
++#define TARGET_DEFAULT (TARGET_ENDIAN_DEFAULT | \
++                        MASK_NOP_FUN_DLLIMPORT |  \
++                        MASK_MS_BITFIELD_LAYOUT | \
++                        MASK_RETURN_AGGREGATES_IN_MEMORY)
++
++/* A bit-field declared as `int' forces `int' alignment for the struct.  */
++#undef PCC_BITFIELD_TYPE_MATTERS
++#define PCC_BITFIELD_TYPE_MATTERS 1
++#define GROUP_BITFIELDS_BY_ALIGN TYPE_NATIVE(rec)
++
++#undef DEFAULT_STRUCTURE_SIZE_BOUNDARY
++#define DEFAULT_STRUCTURE_SIZE_BOUNDARY 8
++
++#undef ARM_DOUBLEWORD_ALIGN
++#define ARM_DOUBLEWORD_ALIGN 0
++
++#undef BIGGEST_ALIGNMENT
++#define BIGGEST_ALIGNMENT 64
++
++#undef TREE
++
++#ifndef BUFSIZ
++# undef FILE
++#endif
