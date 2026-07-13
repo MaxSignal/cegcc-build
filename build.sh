@@ -388,7 +388,9 @@ build_w32api()
 
 build_mingw()
 {
+    export CFLAGS="-g -O2 -fcommon"
     configure_target_module mingw mingw
+    unset CFLAGS
 
     make ${PARALLELISM}
     make install
