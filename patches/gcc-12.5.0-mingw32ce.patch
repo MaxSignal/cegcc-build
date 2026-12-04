@@ -280,6 +280,36 @@
  /* Output assembly for a shift instruction.
     SET_FLAGS determines how the instruction modifies the condition codes.
     0 - Do not set condition codes.
+--- a/gcc/config/arm/arm.md
++++ b/gcc/config/arm/arm.md
+@@ -6190,8 +6190,11 @@
+ 	(match_operand:DI 1 "general_operand"))]
+   "TARGET_EITHER"
+   "
+-  gcc_checking_assert (aligned_operand (operands[0], DImode));
+-  gcc_checking_assert (aligned_operand (operands[1], DImode));
++  if (TARGET_AAPCS_BASED)
++    {
++      gcc_checking_assert (aligned_operand (operands[0], DImode));
++      gcc_checking_assert (aligned_operand (operands[1], DImode));
++    }
+   if (can_create_pseudo_p ())
+     {
+       if (!REG_P (operands[0]))
+@@ -7441,8 +7444,11 @@
+ 	(match_operand:DF 1 "general_operand"))]
+   "TARGET_EITHER"
+   "
+-  gcc_checking_assert (aligned_operand (operands[0], DFmode));
+-  gcc_checking_assert (aligned_operand (operands[1], DFmode));
++  if (TARGET_AAPCS_BASED)
++    {
++      gcc_checking_assert (aligned_operand (operands[0], DFmode));
++      gcc_checking_assert (aligned_operand (operands[1], DFmode));
++    }
+   if (TARGET_32BIT)
+     {
+       if (MEM_P (operands[0]))
 --- a/gcc/config/arm/arm.opt
 +++ b/gcc/config/arm/arm.opt
 @@ -243,6 +243,10 @@
@@ -1437,7 +1467,7 @@
  _GLIBCXX_END_NAMESPACE_VERSION
 --- a/libstdc++-v3/config/os/mingw32/os_defines.h
 +++ b/libstdc++-v3/config/os/mingw32/os_defines.h
-@@ -30,6 +30,17 @@
+@@ -30,6 +30,33 @@
  #ifndef _GLIBCXX_OS_DEFINES
  #  define _GLIBCXX_OS_DEFINES
  
@@ -1449,6 +1479,22 @@
 +# endif
 +# ifndef __STDC_CONSTANT_MACROS
 +#  define __STDC_CONSTANT_MACROS 1
++# endif
++/* The C++11 <cmath> classification functions (std::isnan etc.) are
++   implemented with compiler builtins and do not need CRT support, but
++   configure cannot detect that against the CE CRT (whose <math.h>
++   lacks part of C99).  Force them on.  */
++# ifndef _GLIBCXX_USE_C99_MATH
++#  define _GLIBCXX_USE_C99_MATH 1
++# endif
++/* std::to_string and friends only need vsnprintf(), which the CE
++   mingwex provides.  */
++# ifndef _GLIBCXX_USE_C99_STDIO
++#  define _GLIBCXX_USE_C99_STDIO 1
++# endif
++/* llabs, strtoll etc. are all provided by the CE mingwex.  */
++# ifndef _GLIBCXX_USE_C99_STDLIB
++#  define _GLIBCXX_USE_C99_STDLIB 1
 +# endif
 +#endif
 +

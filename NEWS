@@ -1,6 +1,18 @@
 Change log of cegcc-mk
 ======================
 
+2026-12-05
+- gcc: assert operand alignment in the movdi/movdf expanders only for
+  AAPCS targets; with the APCS-based arm-mingw32ce ABI, doubles and
+  64-bit integers may be 4-byte aligned, which made gen_movdf ICE
+- libstdc++: force _GLIBCXX_USE_C99_MATH, _GLIBCXX_USE_C99_STDIO and
+  _GLIBCXX_USE_C99_STDLIB on for Windows CE (configure cannot detect
+  them against the CE CRT); enables std::isnan, std::to_string,
+  std::stoi, ...
+- install a CMake toolchain file to share/cmake/arm-mingw32ce.cmake
+  (relocatable; uses the libraries in <prefix>/arm-mingw32ce and
+  pkg-config --static)
+
 2026-07-13
 - upgrade binutils to 2.46.1, gcc to 12.5.0
 - binutils and gcc are now downloaded as release tarballs and patched

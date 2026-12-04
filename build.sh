@@ -27,7 +27,7 @@ GNU_MIRROR="${GNU_MIRROR:-https://ftpmirror.gnu.org/gnu}"
 
 # The list of components, in build order.  There's a build_FOO
 # function for each of these components
-COMPONENTS=( binutils bootstrap_gcc mingw w32api gcc )
+COMPONENTS=( binutils bootstrap_gcc mingw w32api gcc cmake )
 #profile docs 
 COMPONENTS_NUM=${#COMPONENTS[*]}
 
@@ -513,6 +513,20 @@ build_profile()
     make install
 
     cd ${BUILD_DIR}
+}
+
+build_cmake()
+{
+    echo ""
+    echo "BUILDING CMake toolchain file --------------------------"
+    echo ""
+    echo ""
+
+    mkdir -p ${PREFIX}/share/cmake
+    sed -e "s/@TARGET@/${TARGET}/g" ${BASE_DIRECTORY}/cmake/toolchain.cmake.in \
+	> ${PREFIX}/share/cmake/${TARGET}.cmake
+    cp ${BASE_DIRECTORY}/cmake/override.cmake \
+	${PREFIX}/share/cmake/${TARGET}-override.cmake
 }
 
 build_all()

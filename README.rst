@@ -30,6 +30,14 @@ To build::
 If you won't specify `--prefix`, it will install to
 ``/opt/cegcc``
 
+A CMake toolchain file is installed as
+``<prefix>/share/cmake/arm-mingw32ce.cmake``::
+
+ cmake -DCMAKE_TOOLCHAIN_FILE=/opt/cegcc/share/cmake/arm-mingw32ce.cmake ...
+
+It finds libraries installed into ``<prefix>/arm-mingw32ce`` and runs
+pkg-config with ``--static`` on ``<prefix>/arm-mingw32ce/lib/pkgconfig``.
+
 The default CPU is arm7tdmi (ARMv4T).  For devices without the BX
 instruction (pure ARMv4, e.g. StrongARM SA-1100), pass
 ``--with-cpu=strongarm`` to the GCC configure step.

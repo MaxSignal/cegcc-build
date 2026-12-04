@@ -1,0 +1,49 @@
+# CMake toolchain file for @TARGET@, installed by cegcc-build.
+#
+#   cmake -DCMAKE_TOOLCHAIN_FILE=<prefix>/share/cmake/@TARGET@.cmake ...
+#
+# Libraries installed into <prefix>/@TARGET@ are found by find_* and by
+# pkg-config (always with --static: there are no import libraries for
+# third-party DLLs on Windows CE, so the private dependencies of the
+# static libraries have to be linked too).
+
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_VERSION 1)
+set(CMAKE_SYSTEM_PROCESSOR arm)
+set(WINCE 1)
+
+get_filename_component(CEGCC_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(CEGCC_TARGET @TARGET@)
+set(CEGCC_SYSROOT "${CEGCC_PREFIX}/${CEGCC_TARGET}")
+
+set(CMAKE_C_COMPILER "${CEGCC_PREFIX}/bin/${CEGCC_TARGET}-gcc")
+set(CMAKE_CXX_COMPILER "${CEGCC_PREFIX}/bin/${CEGCC_TARGET}-g++")
+set(CMAKE_RC_COMPILER "${CEGCC_PREFIX}/bin/${CEGCC_TARGET}-windres")
+
+set(CMAKE_FIND_ROOT_PATH "${CEGCC_SYSROOT}")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+
+# Windows CE version the headers are used for
+set(CEGCC_WIN32_WCE 0x0420 CACHE STRING "Value of _WIN32_WCE")
+set(CMAKE_C_FLAGS_INIT "-D_WIN32_WCE=${CEGCC_WIN32_WCE}")
+set(CMAKE_CXX_FLAGS_INIT "-D_WIN32_WCE=${CEGCC_WIN32_WCE}")
+
+# Windows CE devices ship no libstdc++/libgcc DLLs
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-static-libstdc++ -static-libgcc")
+
+# Windows CE has none of the desktop import libraries; everything lives
+# in coredll (linked implicitly by the driver specs).
+set(CMAKE_C_STANDARD_LIBRARIES "" CACHE STRING "" FORCE)
+set(CMAKE_CXX_STANDARD_LIBRARIES "" CACHE STRING "" FORCE)
+
+# gcc does not understand -mwindows (CE executables are always GUI)
+set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_LIST_DIR}/${CEGCC_TARGET}-override.cmake")
+
+# pkg-config: only the cross libraries, with --static
+set(ENV{PKG_CONFIG_LIBDIR} "${CEGCC_SYSROOT}/lib/pkgconfig")
+set(ENV{PKG_CONFIG_PATH} "")
+set(ENV{PKG_CONFIG_SYSROOT_DIR} "")
+set(PKG_CONFIG_ARGN "--static" CACHE STRING "Arguments passed to pkg-config")
